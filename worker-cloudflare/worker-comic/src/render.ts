@@ -119,8 +119,14 @@ function rasterBytes(bytes: Uint8Array<ArrayBuffer>): Raster {
 
 async function boundedJson(response: Response, signal: AbortSignal) {
   if (!response.ok || !response.body) {
-    if (response.body) void response.body.cancel().catch(() => {});
-    throw new ComicError(response.status === 504 ? 504 : 502, 'model_request_failed');
+    let detail = `http_${response.status}`;
+    if (response.body) {
+      try {
+        const text = new TextDecoder().decode(await readBounded(response.body, 4096, signal));
+        if (text) detail += `: ${text.slice(0, 400)}`;
+      } catch { /* keep the status code only */ }
+    }
+    throw new ComicError(response.status === 504 ? 504 : 502, 'model_request_failed', undefined, detail);
   }
   try { return JSON.parse(new TextDecoder().decode(await readBounded(response.body, maxProviderBody, signal))) as unknown; }
   catch { signal.throwIfAborted(); throw new ComicError(502, 'invalid_model_response'); }

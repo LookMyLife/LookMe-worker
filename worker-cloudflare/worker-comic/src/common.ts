@@ -11,7 +11,7 @@ export interface Env {
 }
 
 export class ComicError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly assetOrigin?: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly assetOrigin?: string, readonly detail?: string) { super(code); }
 }
 export const noCache = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 export const reply = (body: unknown, status = 200, headers: HeadersInit = {}) =>

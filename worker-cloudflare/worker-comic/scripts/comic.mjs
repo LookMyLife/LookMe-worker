@@ -111,7 +111,8 @@ async function checkedJson(response) {
   const data = JSON.parse((await bounded(response, 2 * 1024 * 1024)).toString('utf8'));
   if (!response.ok) {
     const code = typeof data?.error === 'string' && /^[a-z0-9_]{1,100}$/.test(data.error) ? data.error : 'request_failed';
-    throw new Error(`HTTP ${response.status}: ${code}${data?.may_have_been_billed === true ? ' (possibly billed / 可能已计费)' : ''}`);
+    const detail = typeof data?.provider_detail === 'string' ? ` (${data.provider_detail.slice(0, 400)})` : '';
+    throw new Error(`HTTP ${response.status}: ${code}${detail}${data?.may_have_been_billed === true ? ' (possibly billed / 可能已计费)' : ''}`);
   }
   return data;
 }
