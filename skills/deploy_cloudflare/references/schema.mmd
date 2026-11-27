@@ -1,4 +1,9 @@
 erDiagram
+    auth_login_limits {
+        TEXT key_hash PK,UK "NOT NULL"
+        INTEGER window_started_at_ms "NOT NULL"
+        INTEGER attempts "NOT NULL"
+    }
     comic_job_photos {
         TEXT owner_id FK "NOT NULL"
         TEXT job_id PK,FK "NOT NULL"
@@ -132,6 +137,15 @@ erDiagram
         INTEGER created_at_ms "NOT NULL"
         INTEGER updated_at_ms "NOT NULL"
     }
+    user_passwords {
+        TEXT user_id PK,FK,UK "NOT NULL"
+        TEXT kdf_version "NOT NULL"
+        TEXT salt "NOT NULL"
+        TEXT password_hash "NOT NULL"
+        TEXT revision "NOT NULL"
+        INTEGER updated_at_ms "NOT NULL"
+        INTEGER revoke_device_sessions "NOT NULL"
+    }
     user_tokens {
         TEXT token_id PK,UK "NOT NULL"
         TEXT user_id FK "NOT NULL"
@@ -139,12 +153,13 @@ erDiagram
         INTEGER created_at_ms "NOT NULL"
         INTEGER expires_at_ms "NOT NULL"
         INTEGER revoked_at_ms "nullable"
+        TEXT device_id "nullable"
     }
     users {
         TEXT user_id PK,UK "NOT NULL"
-        TEXT username UK "nullable"
         TEXT status "NOT NULL"
         INTEGER created_at_ms "NOT NULL"
+        TEXT username UK "nullable"
     }
     photos ||..o{ comic_job_photos : "owner_id, photo_id / DELETE RESTRICT"
     comic_jobs ||..o{ comic_job_photos : "owner_id, job_id / DELETE CASCADE"
@@ -156,4 +171,5 @@ erDiagram
     photos ||..o{ story_run_photos : "owner_id, photo_id / DELETE RESTRICT"
     story_runs ||..o{ story_run_photos : "owner_id, run_id / DELETE RESTRICT"
     users ||..o{ story_runs : "owner_id / DELETE RESTRICT"
+    users ||..o| user_passwords : "user_id / DELETE CASCADE"
     users ||..o{ user_tokens : "user_id / DELETE RESTRICT"

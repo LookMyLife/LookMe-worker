@@ -31,7 +31,7 @@ beforeAll(async () => {
   const photos = await mf.getR2Bucket('PHOTOS');
   for (const file of (await fs.readdir('../worker-upload/migrations')).filter(x => x.endsWith('.sql')).sort()) {
     const sql = (await fs.readFile(`../worker-upload/migrations/${file}`, 'utf8')).replace(/--[^\n]*/g, '');
-    for (const query of sql.split(';').filter(x => x.trim())) await db.prepare(query).run();
+    for (const query of sql.split(/;(?!\s*END\b)/i).filter(x => x.trim())) await db.prepare(query).run();
   }
   for (const [letter, token] of Object.entries(tokens)) {
     const owner = `owner-${letter}`;

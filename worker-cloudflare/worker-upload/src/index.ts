@@ -1,4 +1,5 @@
 import { decode } from 'jpeg-js';
+import { AuthError, authRoute } from './auth';
 import { type DispatchEnv, dispatchSafely, insertDispatch, newDispatchVersion } from './outbox';
 
 interface Env extends DispatchEnv {
@@ -174,11 +175,13 @@ export default {
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
+      const authResponse = await authRoute(request, env);
+      if (authResponse) return authResponse;
       if (new URL(request.url).pathname !== '/photos') return json({ error: 'not_found' }, 404);
       if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
       return await upload(request, env, ctx);
     } catch (error) {
-      if (error instanceof HttpError) return json({ error: error.code }, error.status);
+      if (error instanceof HttpError || error instanceof AuthError) return json({ error: error.code }, error.status);
       // 不记录请求正文、凭据或底层异常，避免意外泄露业务数据。
       return json({ error: 'storage_unavailable' }, 503);
     }

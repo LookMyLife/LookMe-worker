@@ -34,7 +34,7 @@ beforeAll(async () => {
   // D1 exec 不解析多行语句，按本项目迁移的分号切分。
   for (const file of (await readdir('migrations')).filter(f => f.endsWith('.sql')).sort()) {
     const sql = (await readFile(`migrations/${file}`, 'utf8')).replace(/--[^\n]*/g, '');
-    for (const statement of sql.split(';').filter(s => s.trim())) await db.prepare(statement).run();
+    for (const statement of sql.split(/;(?!\s*END\b)/i).filter(s => s.trim())) await db.prepare(statement).run();
   }
   for (const [user, token] of [['test-owner', TOKEN], ['other-owner', OTHER_TOKEN]]) {
     await db.prepare('INSERT INTO users (user_id, created_at_ms) VALUES (?, ?)').bind(user, Date.now()).run();

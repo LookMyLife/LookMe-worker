@@ -2,9 +2,9 @@
 // 提供用户的增删改查：create-user / list-users / show-user / rename-user / delete-user，
 // 以及凭据签发与用户启停：issue-token / revoke-token / disable-user / enable-user。
 // user_id 仍为服务端 UUID 主键，username 为人类可记的唯一用户名，二者 1:1。
-import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash, pbkdf2Sync } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, realpathSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, realpathSync, existsSync, statSync, openSync, closeSync, fstatSync, readFileSync, lstatSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +16,8 @@ function parse(args) {
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (Object.hasOwn(options, key)) throw new Error(`重复参数：${key}`);
-    if (['--local', '--remote'].includes(key)) options[key] = true;
-    else if (['--user', '--username', '--token-id', '--out', '--days'].includes(key) && args[i + 1] && !args[i + 1].startsWith('--')) options[key] = args[++i];
+    if (['--local', '--remote', '--keep-device-sessions'].includes(key)) options[key] = true;
+    else if (['--user', '--username', '--token-id', '--out', '--days', '--password-file'].includes(key) && args[i + 1] && !args[i + 1].startsWith('--')) options[key] = args[++i];
     else throw new Error(`不支持的参数：${key}`);
   }
   if (Boolean(options['--local']) === Boolean(options['--remote'])) throw new Error('必须显式选择 --local 或 --remote（远端目标仅为 dev）');
@@ -52,15 +52,35 @@ function resolveUserId(value, options) {
   if (rows.length !== 1) throw new Error('目标用户不存在或标识不唯一');
   return rows[0].user_id;
 }
+function readPassword(file) {
+  if (!file) throw new Error('必须通过 --password-file 指定仓库外的 0600 密码文件');
+  if (lstatSync(file).isSymbolicLink()) throw new Error('密码文件不能为符号链接');
+  const path = realpathSync(file);
+  const repository = resolve(root, '../..');
+  if (path === repository || path.startsWith(repository + sep)) throw new Error('密码文件必须位于仓库外');
+  const parent = statSync(dirname(path));
+  if ((parent.mode & 0o022) !== 0 || (process.getuid && parent.uid !== process.getuid())) throw new Error('密码文件父目录不能允许组/其他用户写入且必须归当前用户所有');
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid()) || info.size > 1024) throw new Error('密码文件必须是当前用户所有的受限普通文件（0600、最多 1024 字节）');
+    let password;
+    try { password = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd)).replace(/\r?\n$/, ''); }
+    catch { throw new Error('密码文件必须包含有效 UTF-8'); }
+    if (password.length < 12 || password.length > 128 || /[\r\n\0]/.test(password)) throw new Error('密码必须为 12–128 字符且不含换行或空字符');
+    return password;
+  } finally { closeSync(fd); }
+}
 export function makeCredential() {
   const token = `lm_${randomBytes(32).toString('hex')}`;
   return { token, hash: createHash('sha256').update(token).digest('hex') };
 }
 export function main(args) {
-  const commands = ['create-user', 'list-users', 'show-user', 'list-tokens', 'rename-user', 'delete-user', 'issue-token', 'revoke-token', 'disable-user', 'enable-user'];
+  const commands = ['create-user', 'list-users', 'show-user', 'list-tokens', 'rename-user', 'delete-user', 'issue-token', 'revoke-token', 'disable-user', 'enable-user', 'set-password'];
   const [command, ...rest] = args;
-  if (!commands.includes(command)) throw new Error('用法：users.mjs create-user|list-users|show-user|list-tokens|rename-user|delete-user|issue-token|revoke-token|disable-user|enable-user --local|--remote [--user 用户名或ID] [--username 用户名] [--token-id ID] [--out 文件] [--days 天数]');
+  if (!commands.includes(command)) throw new Error('用法：users.mjs create-user|list-users|show-user|list-tokens|rename-user|delete-user|issue-token|revoke-token|disable-user|enable-user|set-password --local|--remote [--user 用户名或ID] [--username 用户名] [--token-id ID] [--out 文件] [--days 天数] [--password-file 受限文件] [--keep-device-sessions]');
   const options = parse(rest);
+  if (options['--keep-device-sessions'] && command !== 'set-password') throw new Error('--keep-device-sessions 仅用于 set-password');
   const now = Date.now();
 
   if (command === 'create-user') {
@@ -110,14 +130,36 @@ export function main(args) {
   }
 
   const userId = resolveUserId(options['--user'], options);
+  if (command === 'set-password') {
+    let password;
+    try { password = readPassword(options['--password-file']); }
+    catch (error) {
+      if (error.code) throw new Error('密码文件读取失败；请检查路径、权限及所有者（不输出底层文件错误）');
+      throw error;
+    }
+    const salt = randomBytes(16);
+    const hash = pbkdf2Sync(password, salt, 100000, 32, 'sha256').toString('hex');
+    const revision = randomUUID();
+    const revokeDeviceSessions = options['--keep-device-sessions'] ? 0 : 1;
+    const rows = execute(`INSERT INTO user_passwords(user_id, kdf_version, salt, password_hash, revision, updated_at_ms, revoke_device_sessions)
+      SELECT user_id, 'pbkdf2-sha256-100000-v1', '${salt.toString('hex')}', '${hash}', '${revision}', ${now}, ${revokeDeviceSessions}
+      FROM users WHERE user_id='${userId}' AND username IS NOT NULL
+      ON CONFLICT(user_id) DO UPDATE SET kdf_version=excluded.kdf_version, salt=excluded.salt,
+        password_hash=excluded.password_hash, revision=excluded.revision, updated_at_ms=excluded.updated_at_ms,
+        revoke_device_sessions=excluded.revoke_device_sessions
+      RETURNING user_id;`, options);
+    if (rows.length !== 1) throw new Error('设置失败：请先为用户设置 username');
+    console.log(`密码已设置：${userId}；${revokeDeviceSessions ? '已有设备会话已撤销' : '已有设备会话保持有效'}，管理员 Token 保持有效（不输出密码）`);
+    return;
+  }
   if (command === 'list-tokens') {
-    const rows = execute(`SELECT token_id, created_at_ms, expires_at_ms, revoked_at_ms FROM user_tokens WHERE user_id = '${userId}' ORDER BY created_at_ms, token_id;`, options);
-    console.log('token_id\tstate\tcreated_at\texpires_at\trevoked_at');
+    const rows = execute(`SELECT token_id, device_id, created_at_ms, expires_at_ms, revoked_at_ms FROM user_tokens WHERE user_id = '${userId}' ORDER BY created_at_ms, token_id;`, options);
+    console.log('token_id\tdevice_id\tstate\tcreated_at\texpires_at\trevoked_at');
     for (const r of rows) {
       const revoked = r.revoked_at_ms != null;
       const expired = !revoked && Number(r.expires_at_ms) <= now;
       const state = revoked ? '已撤销' : expired ? '已过期' : '有效';
-      console.log(`${r.token_id}\t${state}\t${new Date(Number(r.created_at_ms)).toISOString()}\t${new Date(Number(r.expires_at_ms)).toISOString()}\t${revoked ? new Date(Number(r.revoked_at_ms)).toISOString() : ''}`);
+      console.log(`${r.token_id}\t${r.device_id ?? '(管理员)'}\t${state}\t${new Date(Number(r.created_at_ms)).toISOString()}\t${new Date(Number(r.expires_at_ms)).toISOString()}\t${revoked ? new Date(Number(r.revoked_at_ms)).toISOString() : ''}`);
     }
     if (!rows.length) console.log('（无 token）');
     return;
@@ -142,12 +184,13 @@ export function main(args) {
   if (command === 'delete-user') {
     const refs = execute(`SELECT
       (SELECT COUNT(*) FROM user_tokens WHERE user_id = '${userId}') +
+      (SELECT COUNT(*) FROM user_passwords WHERE user_id = '${userId}') +
       (SELECT COUNT(*) FROM photos WHERE owner_id = '${userId}') +
       (SELECT COUNT(*) FROM comic_jobs WHERE owner_id = '${userId}') +
       (SELECT COUNT(*) FROM stories WHERE owner_id = '${userId}') +
       (SELECT COUNT(*) FROM story_runs WHERE owner_id = '${userId}') +
       (SELECT COUNT(*) FROM comic_runs WHERE owner_id = '${userId}') AS refs;`, options);
-    if (Number(refs[0].refs) !== 0) throw new Error('该用户仍有关联令牌、照片、故事或漫画记录，拒绝删除');
+    if (Number(refs[0].refs) !== 0) throw new Error('该用户仍有关联密码凭据、令牌、照片、故事或漫画记录，拒绝删除');
     const rows = execute(`DELETE FROM users WHERE user_id = '${userId}' RETURNING user_id;`, options);
     if (rows.length !== 1) throw new Error('删除失败：目标用户不存在');
     console.log(`用户已删除：${userId}`);

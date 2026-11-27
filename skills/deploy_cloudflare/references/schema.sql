@@ -1,4 +1,4 @@
--- LookMe D1 当前完整结构快照（0001 + 0002 + 0003 + 0004 + 0005 + 0006 + 0007）；已有库只应用缺失的版本化迁移。
+-- LookMe D1 当前完整结构快照（0001 + 0002 + 0003 + 0004 + 0005 + 0006 + 0007 + 0008）；已有库只应用缺失的版本化迁移。
 -- 时间统一为 UTC Unix 毫秒；owner_id 来自认证，不接受客户端自报。
 CREATE TABLE photos (
   photo_id TEXT PRIMARY KEY NOT NULL,
@@ -74,10 +74,11 @@ CREATE INDEX job_dispatch_pending ON job_dispatch(dispatch_after_ms) WHERE publi
 -- username 为人类可记的唯一用户名（大小写不敏感），与 user_id 1:1；历史补建用户为 NULL 待补记。
 CREATE TABLE users (
   user_id TEXT PRIMARY KEY NOT NULL,
-  username TEXT CHECK(username IS NULL OR (length(username) BETWEEN 1 AND 64 AND username NOT GLOB '*[^A-Za-z0-9_-]*')),
   status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'disabled')),
   created_at_ms INTEGER NOT NULL
 );
+ALTER TABLE users ADD COLUMN username TEXT
+  CHECK(username IS NULL OR (length(username) BETWEEN 1 AND 64 AND username NOT GLOB '*[^A-Za-z0-9_-]*'));
 
 CREATE UNIQUE INDEX users_username_unique ON users(username COLLATE NOCASE) WHERE username IS NOT NULL;
 
@@ -96,6 +97,7 @@ CREATE TABLE user_tokens (
   expires_at_ms INTEGER NOT NULL CHECK(expires_at_ms > created_at_ms),
   revoked_at_ms INTEGER
 );
+ALTER TABLE user_tokens ADD COLUMN device_id TEXT CHECK(device_id IS NULL OR length(device_id) = 36);
 
 CREATE INDEX user_tokens_user ON user_tokens(user_id);
 
@@ -239,3 +241,27 @@ CREATE TABLE comic_runs (
   CHECK((status = 'needs_review') = (error_code IS NOT NULL))
 );
 CREATE INDEX comic_runs_story_history ON comic_runs(owner_id, story_id, created_at_ms DESC, run_id DESC);
+
+CREATE TABLE user_passwords (
+  user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  kdf_version TEXT NOT NULL CHECK(kdf_version = 'pbkdf2-sha256-100000-v1'),
+  salt TEXT NOT NULL CHECK(length(salt) = 32 AND salt NOT GLOB '*[^0-9a-f]*'),
+  password_hash TEXT NOT NULL CHECK(length(password_hash) = 64 AND password_hash NOT GLOB '*[^0-9a-f]*'),
+  revision TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  revoke_device_sessions INTEGER NOT NULL DEFAULT 1 CHECK(revoke_device_sessions IN (0, 1))
+);
+CREATE UNIQUE INDEX user_tokens_active_device ON user_tokens(user_id, device_id)
+  WHERE device_id IS NOT NULL AND revoked_at_ms IS NULL;
+CREATE TRIGGER user_passwords_revoke_sessions AFTER UPDATE ON user_passwords
+WHEN NEW.revoke_device_sessions = 1
+BEGIN
+  UPDATE user_tokens SET revoked_at_ms = NEW.updated_at_ms
+    WHERE user_id = NEW.user_id AND device_id IS NOT NULL AND revoked_at_ms IS NULL;
+END;
+CREATE TABLE auth_login_limits (
+  key_hash TEXT PRIMARY KEY NOT NULL CHECK(length(key_hash) = 64),
+  window_started_at_ms INTEGER NOT NULL,
+  attempts INTEGER NOT NULL CHECK(attempts > 0)
+);
+CREATE INDEX auth_login_limits_window ON auth_login_limits(window_started_at_ms);

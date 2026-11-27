@@ -88,7 +88,7 @@ beforeAll(async () => {
   bucket = await mf.getR2Bucket('PHOTOS') as unknown as R2Bucket;
   for (const name of (await readdir('../worker-upload/migrations')).filter(x => x.endsWith('.sql')).sort()) {
     const sql = (await readFile(`../worker-upload/migrations/${name}`, 'utf8')).replace(/--[^\n]*/g, '');
-    for (const statement of sql.split(';').filter(x => x.trim())) await db.prepare(statement).run();
+    for (const statement of sql.split(/;(?!\s*END\b)/i).filter(x => x.trim())) await db.prepare(statement).run();
   }
 }, 30000);
 afterAll(async () => { await mf?.dispose(); });
@@ -362,7 +362,7 @@ describe('数据库不变量与快照', () => {
   it('依次迁移后的完整结构与 schema.sql 快照完全一致', async () => {
     const snapshot = await mf.getD1Database('SNAPSHOT');
     const sql = (await readFile('../../skills/deploy_cloudflare/references/schema.sql', 'utf8')).replace(/--[^\n]*/g, '');
-    for (const statement of sql.split(';').filter(x => x.trim())) await snapshot.prepare(statement).run();
+    for (const statement of sql.split(/;(?!\s*END\b)/i).filter(x => x.trim())) await snapshot.prepare(statement).run();
     const query = `SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type, name`;
     expect((await snapshot.prepare(query).all()).results).toEqual((await db.prepare(query).all()).results);
   });

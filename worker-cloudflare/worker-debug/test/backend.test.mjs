@@ -78,7 +78,7 @@ describe('拍摄时间筛选：本地真实 D1/R2', { concurrency: false }, () =
     comics = await mf.getR2Bucket('COMICS');
     for (const filename of (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort()) {
       const sql = (await readFile(new URL(filename, migrations), 'utf8')).replace(/--[^\n]*/g, '');
-      for (const statement of sql.split(';').filter(value => value.trim())) await db.prepare(statement).run();
+      for (const statement of sql.split(/;(?!\s*END\b)/i).filter(value => value.trim())) await db.prepare(statement).run();
     }
     const login = await mf.dispatchFetch(`${BASE_URL}/api/login`, {
       method: 'POST',

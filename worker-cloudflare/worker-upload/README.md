@@ -36,7 +36,7 @@ npm run dev
 - `user_tokens` 保存 token_id、user_id、token_hash、创建/过期/撤销时间。默认有效期 90 天；签发时 `--days 1–365`。
 - 每次请求从哈希查询有效凭据及 active 用户；未知、撤销、过期或用户停用统一返回 `401`，不泄露具体原因。认证发生在读取上传正文之前；停用/撤销作用于后续鉴权，不保证取消已经通过鉴权的在途上传。
 - owner 只来自认证结果。不同用户可使用同一个 client_photo_id，各自生成独立记录和 R2 对象。客户端提交 owner_id 等未知字段会被拒绝。
-- 没有公开注册/签发/管理 API。管理 CLI 使用开发机/CI 的 Cloudflare 管理身份，不向用户提供该身份。
+- 没有公开注册或用户管理 API；登录接口只为管理员预建且已设置密码的账号签发设备 Token。管理 CLI 使用开发机/CI 的 Cloudflare 管理身份，不向用户提供该身份。
 - 用户表/凭据表缺失或 D1 不可用时返回 `503`，不回退到旧共享 Token。旧 `UPLOAD_TOKEN` / `UPLOAD_OWNER_ID` 不再使用，也不自动转成新凭据。
 
 管理命令必须显式指定 `--local` 或 `--remote`；远端固定为配置的 `dev` 环境。`--user` 统一接受用户名或 user_id：
@@ -56,6 +56,39 @@ npm run users -- enable-user --local --user USERNAME
 轮换时先签发同用户的新 Token、验证后撤销旧 token_id，不更改照片归属。停用用户会阻止该用户所有 Token；重新启用后未撤销且未过期的 Token 恢复有效。撤销没有恢复命令。删除用户仅在该用户无任何关联 Token、照片、任务、故事或漫画记录时才会执行，避免留下孤儿数据。
 
 CLI 校验管理标识，仅写 Token 哈希；本地使用受限临时 SQL 文件，远端使用 --command 获取实际查询结果，不传递 Token 明文。签发先保存明文再注册哈希；若 D1 失败，文件保留且报告未确认成功，不盲目重试。管理员应先检查目标数据库：网络错误不证明远端没有写成功。
+
+## App 账号密码与设备会话 / App passwords and device sessions
+
+应用 `0008_password_sessions.sql` 后，管理员给现有用户名设置密码；不会改变 `user_id`、照片、故事或漫画归属。先用安全编辑器在仓库外受限目录准备一个当前用户所有的 0600 文件，内容为 12–128 字符密码（允许末尾单个换行）；不要把密码放在命令行、日志或仓库中。
+
+After applying `0008_password_sessions.sql`, an administrator sets a password for an existing username without changing its `user_id` or data ownership. Prepare an owned 0600 file in a restricted directory outside the repository using a secure editor. It must contain a 12–128-character password (one trailing newline is allowed). Never place the password in arguments, logs or the repository.
+
+```bash
+npm run users -- set-password --local --user USERNAME --password-file /受限目录/account.password
+npm run users -- set-password --local --user USERNAME --password-file /受限目录/account.password --keep-device-sessions
+```
+
+默认重置密码会撤销该账号全部 App 设备会话；只有用户明确要求保留时才使用 `--keep-device-sessions`，它仅适用于 `set-password`，会保留所有现有 Token。每次设置都显式写入本次撤销策略，后续不带该选项的重置仍恢复默认撤销行为。保留会话不代表旧密码仍可登录；新登录只接受新密码，并继续执行原有同安装 Token 轮换。
+
+A password reset revokes all App device sessions by default. Use `--keep-device-sessions` only when retaining existing sessions is explicitly requested; it is accepted only by `set-password` and preserves all existing tokens. Every password operation explicitly writes its own revocation policy, so a later reset without the flag still revokes device sessions. Retaining sessions does not keep the old password valid for login; new logins accept only the new password and retain the existing per-installation token rotation behavior.
+
+| 接口 / Endpoint | 请求 / Request | 成功 / Success |
+| --- | --- | --- |
+| `POST /auth/login` | JSON `{username,password,device_id}`，`device_id` 为随机安装 UUID / random installation UUID | `200 {user_id,username,token,token_id,expires_at}` |
+| `GET /auth/session` | `Authorization: Bearer lm_...` | `200 {user_id,username,token_id,expires_at}` |
+| `POST /auth/logout` | `Authorization: Bearer lm_...` | `204` |
+
+`expires_at` 为 UTC ISO 8601，有效期 90 天。同账号不同设备 Token 都映射原 `user_id`，数据统一；同一安装 UUID 再登录会原子撤销旧 Token，退出只撤销当前 Token。UUID 只是安装标记，不是硬件证明。旧管理员 `issue-token` 凭据没有设备标记，继续兼容。重置密码默认在数据库触发器内原子撤销全部设备会话（显式 `--keep-device-sessions` 除外），但不撤销这些管理员凭据。停用账号阻止所有凭据。App 密码不持久化，Token 应放入 Keychain / Keystore；过期或撤销后重新登录，不提供自动刷新或注册。
+
+`expires_at` is UTC ISO 8601; tokens last 90 days. All device tokens map to the existing account `user_id` and share its data. Logging in again with the same installation UUID atomically rotates that installation's token; logout revokes only the presented token. UUIDs label installations and do not attest hardware. Legacy administrator-issued tokens without a device label remain compatible. A password update atomically revokes all device sessions through a database trigger by default (unless `--keep-device-sessions` is explicitly supplied), but preserves those administrator credentials. Disabling an account blocks all credentials. Apps must not persist passwords; store tokens in Keychain / Keystore and log in again when expired or revoked. Registration and automatic refresh are not provided.
+
+登录 JSON 上限 16 KiB；未知用户、错误密码或停用账号统一 `401 invalid_credentials`；无效会话 `401 unauthorized`。每 15 分钟限制同一账号名 10 次尝试、同一来源 IP 60 次尝试（包括成功登录），超限 `429 rate_limited`，计数由 D1 原子更新，IP 仅保存哈希。未知账号执行同等 KDF 校验；数据库不可用时停止并返回 `503 storage_unavailable`。限流是防暴力尝试，不是账户存在性保证；来源 IP 取 Cloudflare 注入的 `CF-Connecting-IP`。
+
+Login JSON is limited to 16 KiB. Unknown accounts, wrong passwords and disabled accounts share `401 invalid_credentials`; invalid sessions receive `401 unauthorized`. Atomic D1 counters allow 10 attempts per account name and 60 per source IP per 15 minutes, including successful logins; excess attempts return `429 rate_limited`. Only the IP hash is stored. Unknown accounts perform the same KDF verification. Database failure fails closed with `503 storage_unavailable`. Rate limiting mitigates guessing; it does not guarantee account non-enumerability. Source IP comes from Cloudflare's injected `CF-Connecting-IP`.
+
+密码使用随机 16 字节盐、版本化 PBKDF2-SHA256（100,000 次）和 32 字节派生值，不保存明文。100,000 次是 Workers 原生 WebCrypto 支持的迭代上限，并非生产密码安全基准；当前仅用于受控分发测试，正式上线需评估专用身份服务或更强 KDF，以及套餐 CPU 预算。本地测试通过不代表远端预算或部署已验证。新增迁移、部署和远端设置密码仍须分别授权。
+
+Passwords use a random 16-byte salt, versioned PBKDF2-SHA256 (100,000 iterations) and a 32-byte derived value, never plaintext. The iteration count is the Workers native WebCrypto ceiling, not a production password-security benchmark. This is for controlled distribution testing; production requires reviewing a dedicated identity service or stronger KDF and the plan's CPU budget. Local passing tests do not verify remote budget or deployment. Migration, deployment and remote password administration each require authorization.
 
 ## 请求与响应
 

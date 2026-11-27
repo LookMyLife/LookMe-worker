@@ -18,7 +18,7 @@ it.each(['v2', 'v3', 'v4', 'v5', 'v5-gemma'])('真实本地HTTP %s：手动脚�
     const db = await runtime.getD1Database('DB', 'story');
     for (const file of (await fs.readdir('../worker-upload/migrations')).filter(f => f.endsWith('.sql')).sort()) {
       const sql = (await fs.readFile(`../worker-upload/migrations/${file}`, 'utf8')).replace(/--[^\n]*/g, '');
-      for (const statement of sql.split(';').filter(x => x.trim())) await db.prepare(statement).run();
+      for (const statement of sql.split(/;(?!\s*END\b)/i).filter(x => x.trim())) await db.prepare(statement).run();
     }
     const token = 'lm_' + 'b'.repeat(64);
     await db.prepare("INSERT INTO users(user_id,created_at_ms) VALUES ('local-user',1)").run();

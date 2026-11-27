@@ -37,7 +37,7 @@ beforeAll(async () => {
   const db = await mf.getD1Database('DB', 'upload');
   for (const name of (await readdir('migrations')).filter(x => x.endsWith('.sql')).sort()) {
     const sql = (await readFile(`migrations/${name}`, 'utf8')).replace(/--[^\n]*/g, '');
-    for (const statement of sql.split(';').filter(x => x.trim())) await db.prepare(statement).run();
+    for (const statement of sql.split(/;(?!\s*END\b)/i).filter(x => x.trim())) await db.prepare(statement).run();
   }
   const now = Date.now();
   await db.prepare("INSERT INTO users(user_id,created_at_ms) VALUES('pipeline-owner',?)").bind(now).run();

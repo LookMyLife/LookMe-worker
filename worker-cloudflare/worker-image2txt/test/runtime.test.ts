@@ -41,7 +41,7 @@ beforeAll(async () => {
   const db = await mf.getD1Database('DB', 'consumer');
   for (const name of (await readdir('../worker-upload/migrations')).filter(x => x.endsWith('.sql')).sort()) {
     const sql = (await readFile(`../worker-upload/migrations/${name}`, 'utf8')).replace(/--[^\n]*/g, '');
-    for (const statement of sql.split(';').filter(x => x.trim())) await db.prepare(statement).run();
+    for (const statement of sql.split(/;(?!\s*END\b)/i).filter(x => x.trim())) await db.prepare(statement).run();
   }
 }, 30000);
 afterAll(async () => { await mf?.dispose(); });
