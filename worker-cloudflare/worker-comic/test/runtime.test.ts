@@ -99,13 +99,36 @@ describe('manual runtime / 手动运行', () => {
     const feed = await getJson(await call('/daily?date='+date, tokens.a));
     expect(feed).toMatchObject({code:200,body:{date,timezone:'Asia/Shanghai'}});
     expect(feed.body.stories).toContainEqual(expect.objectContaining({
-      story_id:story,title:'Synthetic story',event_at_ms:1,
+      date,story_id:story,title:'Synthetic story',event_at_ms:1,
       comic:{run_id:first.body.run_id,width:1024,height:1536}
     }));
     expect(feed.body.stories.some((x: {story_id:string})=>x.story_id===otherStory)).toBe(false);
+
+    // 无 date 时按时间线跨天流式返回，每条带 date，最新天在最前、最旧天在最后。
+    const olderStory = randomUUID(), olderRun = randomUUID();
+    await db.prepare(`INSERT INTO story_runs(run_id,owner_id,story_date,timezone,date_basis,story_version,analysis_version,model,
+      input_sha256,input_json,profile_json,status,response_json,created_at_ms,updated_at_ms)
+      VALUES (?,'owner-a','2026-11-24','Asia/Shanghai','upload','v5','v2','mock',?,'{}','{}','succeeded','{}',1,1)`)
+      .bind(olderRun,'0'.repeat(64)).run();
+    const olderPanels = [1,2,3,4].map(n => ({panel:n,description:'Synthetic panel',image_prompt:'Synthetic brief',source_photo_ids:[ids[0]]}));
+    await db.prepare(`INSERT INTO stories(story_id,owner_id,run_id,position,title,summary,image_prompt,panels_json,source_photo_ids_json,created_at_ms)
+      VALUES (?,'owner-a',?,0,'Older story','Older summary','Comic page',?,?,1)`)
+      .bind(olderStory,olderRun,JSON.stringify(olderPanels),JSON.stringify([ids[0]])).run();
+
+    const stream = await getJson(await call('/daily', tokens.a));
+    expect(stream.body.date).toBeNull();
+    expect(stream.body.stories.every((s: {date?: string}) => typeof s.date === 'string')).toBe(true);
+    expect(stream.body.stories[0].date).toBe(date);
+    expect(stream.body.stories.at(-1)).toMatchObject({date:'2026-11-24',story_id:olderStory});
+    expect(stream.body.stories).toContainEqual(expect.objectContaining({date,story_id:story}));
+
     const other = await getJson(await call('/daily',tokens.b));
-    expect(other.body.stories).toEqual([expect.objectContaining({story_id:otherStory,comic:null})]);
-    expect(await getJson(await call('/daily?date=2026-11-24',tokens.a))).toMatchObject({code:200,body:{stories:[]}});
+    expect(other.body.stories).toEqual([expect.objectContaining({date:'2026-11-25',story_id:otherStory,comic:null})]);
+
+    const olderDay = await getJson(await call('/daily?date=2026-11-24',tokens.a));
+    expect(olderDay.body).toMatchObject({date:'2026-11-24'});
+    expect(olderDay.body.stories).toContainEqual(expect.objectContaining({date:'2026-11-24',story_id:olderStory}));
+
     expect((await call('/daily?date=2026-02-30',tokens.a)).status).toBe(400);
     expect((await call('/daily?owner_id=owner-b',tokens.a)).status).toBe(400);
     expect((await call('/daily')).status).toBe(401);

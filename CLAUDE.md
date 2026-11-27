@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## 代码与文档同步
+
+- 同时遵循根目录 `AGENTS.md`。每次代码修改都必须更新 `AGENTS.md` 及受影响的现有文档，说明当前行为、契约、验证方式与未完成事项，帮助其他 AI 会话理解项目；不写凭据、私有数据或未经验证的完成声明。
+
 ## 可复现与配置原则
 
 - **尽量可复现，通过配置文件复现设置，而不是依赖 AI 每次重新思考和临时决定操作步骤。** 把确定的配置、版本约束、校验、迁移、部署顺序和恢复流程保存到仓库中的配置文件、脚本及测试；文档给出固定入口和明确前置条件。
