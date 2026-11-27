@@ -30,7 +30,7 @@ export default {
           const { prompt, size, quality, output_format, images } = options as
             { prompt: string; size: string; quality: string; output_format: string; images: string[] };
           if (size !== '1024x1536' || quality !== 'medium' || output_format !== 'png' ||
-            !prompt.includes('Exactly four') || !Array.isArray(images) || images.length < 1 || images.length > 3) {
+            !prompt.trim() || !Array.isArray(images) || images.length < 1 || images.length > 3) {
             throw Error('unexpected Flare binding input');
           }
           for (const image of images) {

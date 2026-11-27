@@ -7,16 +7,17 @@ import { defaultModel, models, isModel, uuid } from '../config/models.mjs';
 
 const usage = `LookMe comic / 漫画命令
   npm run comic -- [generate] --base-url URL --token-file PATH --story-id UUID
-      [--model MODEL_ID] [--photo-id UUID ...] [--run-id UUID] --confirm-model-call
+      [--model MODEL_ID] [--photo-id UUID ...] [--run-id UUID] [--prompt PROMPT] --confirm-model-call
   npm run comic -- list --base-url URL --token-file PATH --story-id UUID [--cursor CURSOR]
   npm run comic -- status --base-url URL --token-file PATH --run-id UUID
   npm run comic -- download --base-url URL --token-file PATH --run-id UUID --out /private/path/image.png
   npm run comic -- --list-models
 
 Each new run draws once. Reuse the printed run_id to check status without paying again.
+--prompt 覆盖从故事派生的整图生图提示词，参考照片仍从故事选取；字节上限 20000。
 新 run_id 对应一次生成；断连后用输出的 run_id 查询，不要盲目重发。
 `;
-const keys = new Set(['base-url','token-file','story-id','run-id','model','photo-id','cursor','out','confirm-model-call']);
+const keys = new Set(['base-url','token-file','story-id','run-id','model','photo-id','prompt','cursor','out','confirm-model-call']);
 
 export function parse(args) {
   let command = 'generate';
@@ -33,7 +34,7 @@ export function parse(args) {
     else options.set(key, value);
   }
   const allowed = {
-    generate: ['story-id','run-id','model','confirm-model-call'],
+    generate: ['story-id','run-id','model','prompt','confirm-model-call'],
     list: ['story-id','cursor'],
     status: ['run-id'],
     download: ['run-id','out'],
@@ -58,7 +59,9 @@ export function parse(args) {
   if (command === 'download' && (!out || !path.isAbsolute(out))) throw new Error('absolute_destination_required');
   const cursor = options.get('cursor');
   if (cursor && !/^\d{1,15}\.[0-9a-f-]{36}$/.test(cursor)) throw new Error('invalid_cursor');
-  return { base, command, story, id, model, ids, out, cursor, tokenFile: options.get('token-file') };
+  const prompt = options.get('prompt');
+  if (prompt !== undefined && (!prompt.trim() || new TextEncoder().encode(prompt).length > 20_000)) throw new Error('invalid_prompt');
+  return { base, command, story, id, model, ids, prompt, out, cursor, tokenFile: options.get('token-file') };
 }
 
 async function tokenAt(file) {
@@ -146,7 +149,8 @@ export async function run(args, { send = fetch, notice = text => console.error(t
   return checkedJson(await send(new URL('/comics', opts.base), {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     signal, redirect: 'error', body: JSON.stringify({ run_id: id, story_id: opts.story, model: opts.model,
-      ...(opts.ids.length ? { photo_ids: opts.ids } : {}), confirm_model_call: true }),
+      ...(opts.ids.length ? { photo_ids: opts.ids } : {}),
+      ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}), confirm_model_call: true }),
   }));
 }
 

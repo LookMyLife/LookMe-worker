@@ -7,20 +7,21 @@ import { claim, finish, getRun, getStory, history, loadPhotos, markFailure, publ
 
 async function inputOf(request: Request) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') ?? '')) throw new ComicError(415, 'json_required');
-  if (Number(request.headers.get('Content-Length')) > 2048) throw new ComicError(413, 'request_too_large');
+  if (Number(request.headers.get('Content-Length')) > 40960) throw new ComicError(413, 'request_too_large');
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
-      await readBounded(request.body!, 2048, AbortSignal.timeout(5000))));
+      await readBounded(request.body!, 40960, AbortSignal.timeout(5000))));
   } catch (error) {
     if (error instanceof Error && error.message === 'body_too_large') throw new ComicError(413, 'request_too_large');
     throw new ComicError(400, 'invalid_json');
   }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-    Object.keys(value).some(k => !['story_id','run_id','model','photo_ids','confirm_model_call'].includes(k))) throw new ComicError(400, 'invalid_fields');
+    Object.keys(value).some(k => !['story_id','run_id','model','photo_ids','prompt','confirm_model_call'].includes(k))) throw new ComicError(400, 'invalid_fields');
   const body = value as Record<string, unknown>;
   const { story_id, run_id, photo_ids, confirm_model_call } = body;
   const model = Object.hasOwn(body, 'model') ? body.model : defaultModel;
+  const prompt = Object.hasOwn(body, 'prompt') ? body.prompt : null;
   if (typeof story_id !== 'string' || typeof run_id !== 'string' || !uuid.test(story_id) || !uuid.test(run_id)) throw new ComicError(400, 'invalid_identifier');
   if (!isModel(model)) throw new ComicError(400, 'unsupported_model');
   if (confirm_model_call !== true) throw new ComicError(400, 'model_call_confirmation_required');
@@ -28,7 +29,10 @@ async function inputOf(request: Request) {
     photo_ids.some(id => typeof id !== 'string' || !uuid.test(id)) || new Set(photo_ids).size !== photo_ids.length)) {
     throw new ComicError(400, 'invalid_reference_ids');
   }
-  return { story_id, run_id, model: model as Model, photo_ids: (photo_ids ?? null) as string[] | null };
+  if (prompt !== null && (typeof prompt !== 'string' || !prompt.trim() ||
+    new TextEncoder().encode(prompt).length > 20_000)) throw new ComicError(400, 'invalid_prompt');
+  return { story_id, run_id, model: model as Model, photo_ids: (photo_ids ?? null) as string[] | null,
+    prompt: prompt as string | null };
 }
 const replay = (run: Run, hash: string) => {
   if (run.request_sha256 !== hash) throw new ComicError(409, 'run_id_conflict');
@@ -73,7 +77,9 @@ export function createWorker({ outbound = fetch, timeout }: { outbound?: typeof 
         }
         const data = await inputOf(request);
         runId = data.run_id;
-        const hash = await sha256(JSON.stringify([data.story_id, data.model, data.photo_ids]));
+        const hash = await sha256(JSON.stringify(data.prompt == null
+          ? [data.story_id, data.model, data.photo_ids]
+          : [data.story_id, data.model, data.photo_ids, data.prompt]));
         const existing = await getRun(env.DB, owner, runId);
         if (existing) return replay(existing, hash);
         if (env.COMIC_GENERATION_ENABLED !== true) throw new ComicError(503, 'comic_generation_disabled');
@@ -82,7 +88,8 @@ export function createWorker({ outbound = fetch, timeout }: { outbound?: typeof 
           throw new ComicError(403, 'comic_generation_not_allowed');
         }
         checkProvider(env, data.model);
-        const { ids, prompt } = storyPrompt(await getStory(env.DB, owner, data.story_id), data.photo_ids);
+        const { ids, prompt: derivedPrompt } = storyPrompt(await getStory(env.DB, owner, data.story_id), data.photo_ids);
+        const prompt = data.prompt ?? derivedPrompt;
         const photos = await loadPhotos(env.DB, owner, ids);
         const refs = [];
         for (const photo of photos) refs.push(await reference(env, photo, specs[data.model].referenceSide));

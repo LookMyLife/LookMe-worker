@@ -168,6 +168,24 @@ describe('manual runtime / 手动运行', () => {
     expect(await getJson(await generate({...body}))).toMatchObject({code,body:{error,model_call_attempted:false}});
   });
 
+  it('allows an explicit prompt to override the story-derived prompt and changes idempotency', async () => {
+    const runId = randomUUID();
+    const customPrompt = 'A custom full-page prompt without the derived prefix';
+    const result = await getJson(await generate({ run_id: runId, prompt: customPrompt }));
+    expect(result.code).toBe(201);
+    const row = await db.prepare('SELECT input_json,request_sha256 FROM comic_runs WHERE owner_id=? AND run_id=?')
+      .bind('owner-a', runId).first<{ input_json: string; request_sha256: string }>();
+    expect(JSON.parse(row!.input_json).prompt).toBe(customPrompt);
+    // 相同 run_id 复用同一 prompt 回放，换成不同 prompt 则冲突。
+    const replay = await getJson(await generate({ run_id: runId, prompt: customPrompt }));
+    expect(replay).toMatchObject({ code: 200, body: { replayed: true, model_call_attempted: false } });
+    expect(await getJson(await generate({ run_id: runId, prompt: 'A different prompt' }))).toMatchObject({ code: 409, body: { error: 'run_id_conflict' } });
+  });
+
+  it.each([['   ', 'blank'], ['x'.repeat(20001), 'oversize']])('rejects an %s prompt override before calling the model', async (prompt) => {
+    expect(await getJson(await generate({ prompt }))).toMatchObject({ code: 400, body: { error: 'invalid_prompt', model_call_attempted: false } });
+  });
+
   it('requires an active token, enabled generation, owner allowlist and explicit Flare config', async () => {
     expect((await generate({},null)).status).toBe(401);
     expect((await generate({},tokens.c)).status).toBe(403);

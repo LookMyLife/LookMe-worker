@@ -22,9 +22,9 @@ References / 参考文档：[Klein 9B](https://developers.cloudflare.com/changel
 
 ## Local command / 本地命令
 
-Run the following in `worker-cloudflare/worker-comic`. Pass the dev URL explicitly; the CLI has no built-in destination. Use an existing `worker-story` result's `stories[].story_id` and the same user's existing Token file (owned by the caller, mode 0600). The story selection is read-only. The command does not rerun story inference. It automatically picks representative photos across panels; repeat `--photo-id` one to three times to select exact story photos for a fair model comparison. No raw images, arbitrary prompts or owner IDs can be sent by the CLI.
+Run the following in `worker-cloudflare/worker-comic`. Pass the dev URL explicitly; the CLI has no built-in destination. Use an existing `worker-story` result's `stories[].story_id` and the same user's existing Token file (owned by the caller, mode 0600). The story selection is read-only. The command does not rerun story inference. It automatically picks representative photos across panels; repeat `--photo-id` one to three times to select exact story photos for a fair model comparison. An optional `--prompt` overrides the full story-derived image prompt (the reference photos are still chosen from the story), capped at 20000 bytes. No raw images or owner IDs can be sent by the CLI.
 
-在 `worker-cloudflare/worker-comic` 运行。需显式填 dev Worker 地址，CLI 无内置默认远端地址。使用已有故事结果中的 `stories[].story_id`，以及同一用户的 Token 文件（属主为当前用户、权限 0600）。只读选取故事，不会重新生成故事。默认按分镜选代表照片；横评时可重复传 1–3 次 `--photo-id` 固定同一批故事内照片。CLI 不直接上传原图，也不接收任意提示词或 owner ID。
+在 `worker-cloudflare/worker-comic` 运行。需显式填 dev Worker 地址，CLI 无内置默认远端地址。使用已有故事结果中的 `stories[].story_id`，以及同一用户的 Token 文件（属主为当前用户、权限 0600）。只读选取故事，不会重新生成故事。默认按分镜选代表照片；横评时可重复传 1–3 次 `--photo-id` 固定同一批故事内照片。可选 `--prompt` 覆盖从故事派生的整图生图提示词（参考照片仍从故事选取），字节上限 20000。CLI 不直接上传原图，也不接收 owner ID。
 
 ```bash
 npm ci
@@ -51,7 +51,7 @@ CLI 在提交前把 `run_id` 打到 stderr。默认每次生成新 UUID，**仅�
 | Request / 请求 | Behavior / 行为 |
 | --- | --- |
 | `GET /daily?date=YYYY-MM-DD` | Owner-scoped read-only feed from successful story runs. With `date`, returns that single day's stories (at most 30). Without `date`, returns a chronological multi-day stream (at most 200) where each story carries its own `date`; `date` is `null` and the newest day comes first. Each story includes its latest successful comic, if any. Download with the existing authenticated image endpoint. / 只读返回登录用户的成功故事和各自最新的成功漫画。指定 `date` 时返回该日故事（最多 30 条）；省略 `date` 时返回跨天流式时间线（最多 200 条，顶层 `date` 为 `null`），每条故事带自己的 `date`，最新一天在前。成图继续走已有的鉴权下载接口。 |
-| `POST /comics` | JSON `{story_id,run_id,model?,photo_ids?,confirm_model_call:true}`. Waits for one attempt; new success 201, repeat 200 or in progress 202. / 等待一次手动生成；首次成功 201，复用 200 或正在生成 202。 |
+| `POST /comics` | JSON `{story_id,run_id,model?,photo_ids?,prompt?,confirm_model_call:true}`. `prompt` optionally overrides the full story-derived image prompt. Waits for one attempt; new success 201, repeat 200 or in progress 202. / 等待一次手动生成；`prompt` 可选覆盖故事派生的整图提示词。首次成功 201，复用 200 或正在生成 202。 |
 | `GET /comics?story_id=...` | Up to 50 runs, newest first, use `next_cursor` as `cursor`. / 倒序最多 50 条，后续传 `cursor`。 |
 | `GET /comics/:run_id` | State and immutable output metadata; no inference. / 查询状态和成图元数据，不推理。 |
 | `GET /comics/:run_id/image` | Streams private R2 bytes only for a succeeded run and its authenticated owner. / 仅所属用户可下载已成功的成图。 |
