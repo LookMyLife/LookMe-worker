@@ -13,7 +13,7 @@
   const state = { users: [], user: null, expanded: null, view: 'photos', range: null, photos: [],
     page: 1, total: 0, pageCount: 1, epoch: 0, loading: false,
     controller: null, images: new Map(), lightbox: null, storyCursor: null, storyCount: 0,
-    comicCursor: null, comicCount: 0 };
+    comicCursor: null, comicCount: 0, comicGroups: new Map(), comicRuns: new Set() };
   const errors = { unauthorized: '会话过期，请登录。', debug_not_configured: '未配置访问口令。',
     storage_unavailable: '数据读取失败。', user_not_found: '用户不存在，请刷新。',
     invalid_date: '日期无效。', invalid_time_range: '结束时间不能早于开始时间。',
@@ -106,6 +106,7 @@
     ui['retry-comics'].hidden = true;
     ui['comic-status'].textContent = '';
     state.comicCursor = null; state.comicCount = 0;
+    state.comicGroups.clear(); state.comicRuns.clear();
     state.loading = false;
     ui.empty.hidden = true;
     ui['retry-page'].hidden = true;
@@ -426,19 +427,24 @@
   }
   function comicCard(comic) {
     const card = element('article', 'comic-card');
-    card.append(element('h3', '', `${timestamp(comic.created_at_ms)} · ${comic.title ?? '未命名'}`));
-    card.append(metadata([
-      ['故事ID', comic.story_id], ['漫画ID', comic.run_id], ['模型', comic.model],
+    card.append(element('h3', '', comic.title ?? '未命名'));
+    card.append(metadata([['故事ID', comic.story_id]]));
+    if (comic.summary) card.append(element('p', 'story-text', comic.summary));
+    return card;
+  }
+  function comicResult(comic) {
+    const result = element('section', 'comic-result');
+    result.append(metadata([
+      ['生成时间', timestamp(comic.created_at_ms)], ['漫画ID', comic.run_id], ['模型', comic.model],
       ['尺寸', comic.width && comic.height ? `${comic.width} × ${comic.height}` : '未知'],
       ['供应商请求ID', comic.provider_request_id],
     ]));
-    if (comic.summary) card.append(element('p', 'story-text', comic.summary));
     const img = element('img', 'comic-image');
     img.src = `/comic/${encodeURIComponent(comic.run_id)}?user=${encodeURIComponent(state.user.user_id)}`;
     img.alt = comic.title ?? '漫画';
     img.loading = 'lazy';
-    card.append(img);
-    return card;
+    result.append(img);
+    return result;
   }
   async function loadComics(more = false) {
     if (state.loading || !state.user || !state.range || state.view !== 'comics') return;
@@ -452,9 +458,23 @@
       if (more && state.comicCursor) query.set('cursor', state.comicCursor);
       const data = await json(`/api/comics?${query}`, { signal: controller.signal });
       if (epoch !== state.epoch) return;
-      if (!more) { ui['comic-list'].replaceChildren(); state.comicCount = 0; }
-      for (const comic of data.comics) ui['comic-list'].append(comicCard(comic));
-      state.comicCount += data.comics.length; state.comicCursor = data.next_cursor;
+      if (!more) {
+        ui['comic-list'].replaceChildren(); state.comicCount = 0;
+        state.comicGroups.clear(); state.comicRuns.clear();
+      }
+      for (const comic of data.comics) {
+        if (state.comicRuns.has(comic.run_id)) continue;
+        let card = state.comicGroups.get(comic.story_id);
+        if (!card) {
+          card = comicCard(comic);
+          state.comicGroups.set(comic.story_id, card);
+          ui['comic-list'].append(card);
+        }
+        card.append(comicResult(comic));
+        state.comicRuns.add(comic.run_id);
+        state.comicCount++;
+      }
+      state.comicCursor = data.next_cursor;
       ui['more-comics'].hidden = !state.comicCursor;
       ui['comic-status'].textContent = state.comicCount ? `已加载 ${state.comicCount} 个漫画 · 只读，不触发模型` : '暂无已登记漫画。';
       notice();

@@ -32,9 +32,9 @@ npm run deploy:dev
 
 ## 漫画视图
 
-选择用户 → 漫画 → 上传日期，可只读查看该用户成功的漫画结果（标题、摘要、模型、尺寸、图片）。漫画按 `story_runs.story_date`（生成故事时指定的上传日）分组，只展示 `status='succeeded'` 的结果，不触发模型。
+选择用户 → 漫画 → 上传日期，可只读查看该用户成功的漫画结果（标题、摘要、模型、尺寸、图片）。漫画按 `story_runs.story_date`（生成故事时指定的上传日）筛选，按 `story_id` 合并到同一个外层卡片：故事标题、摘要和故事ID只显示一次，内部每张图片保留生成时间、漫画ID、模型、尺寸和供应商请求ID。加载更多时同一故事继续追加到原卡片，按漫画ID去重；切换用户、日期或重置时清理分组。只展示 `status='succeeded'` 的结果，不触发模型。
 
-- `GET /api/comics?user=USER&date=YYYY-MM-DD[&cursor=...]`：按用户/上传日列出漫画，每页10条。
+- `GET /api/comics?user=USER&date=YYYY-MM-DD[&cursor=...]`：按用户/上传日列出漫画，每页10个生成结果（不是10个故事），仍按生成时间倒序及原游标分页；日期可省略以显示全部。故事卡片按首次出现的结果排序，尚未加载的同故事图片需继续加载更多。
 - `GET /comic/{run_id}?user=USER`：读取漫画图片，从私有 `COMICS` 桶读取，受会话鉴权与 owner 约束。
 - 调试页已绑定私有 `COMICS` 桶（`lookme-dev-comics`），只读，不写入、不生成。
 

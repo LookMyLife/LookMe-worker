@@ -148,5 +148,6 @@ dialog p { font: 11px var(--mono); padding-top: 10px; text-align: center; }
 .story-run h5 { font-size: 13px; }
 .comic-card { margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-width: 0; }
 .comic-card h3 { font-size: 15px; margin-bottom: 12px; overflow-wrap: anywhere; }
+.comic-result { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); min-width: 0; }
 .comic-image { display: block; max-width: 100%; max-height: 720px; object-fit: contain; margin: 12px auto 0; border-radius: 6px; }
 @media (max-width: 700px) { .story-panels { grid-template-columns: 1fr; } .story-metadata { grid-template-columns: 90px minmax(0, 1fr); } }

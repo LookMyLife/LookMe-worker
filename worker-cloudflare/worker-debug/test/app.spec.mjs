@@ -26,15 +26,19 @@ const manyPhotos = count => Array.from({ length: count }, (_, index) => ({ ...ph
 const photoIDs = page => page.locator('.photo-details-button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label').split(' ')[0]));
 
 async function fixtures(page, options = {}) {
-  const calls = { timeline: [], images: [], external: [], stories: [], details: [] };
+  const calls = { timeline: [], images: [], external: [], stories: [], details: [], comics: [] };
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.hostname !== 'localhost') { calls.external.push(request.url()); return route.abort(); }
     const authorized = (request.headers().cookie || '').includes('lookme_debug=');
-    if (['/api/users', '/api/timeline', '/api/stories', '/api/story'].includes(url.pathname) || url.pathname.startsWith('/photo/')) {
+    if (['/api/users', '/api/timeline', '/api/stories', '/api/story', '/api/comics'].includes(url.pathname) || url.pathname.startsWith('/photo/') || url.pathname.startsWith('/comic/')) {
       if (!authorized) return route.fulfill({ status: 401, json: { error: 'unauthorized' } });
       if (url.pathname === '/api/users') return route.fulfill({ json: { users: options.users ?? users } });
+      if (url.pathname === '/api/comics') {
+        calls.comics.push(url);
+        return options.comics ? options.comics(route, url, calls) : route.fulfill({ json: { comics: [], next_cursor: null } });
+      }
       if (url.pathname === '/api/stories') {
         calls.stories.push(url);
         return options.stories ? options.stories(route,url,calls) : route.fulfill({json:{runs:[],next_cursor:null,date_basis:'uploaded_at_ms'}});
@@ -484,4 +488,103 @@ test('故事独立折叠、键盘切换和整批收起不会重复读取或丢�
   const expand = page.getByRole('button', { name: '展开故事列表' }); await expect(expand).toHaveAttribute('aria-expanded', 'false'); await expand.click();
   await expect(page.locator('.story-content')).toBeVisible(); await expect(stories.nth(1)).toHaveAttribute('open', '');
   expect(calls.details).toHaveLength(1); expect(calls.external).toEqual([]);
+});
+
+const comicResults = Array.from({ length: 12 }, (_, index) => ({
+  run_id: `60000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+  story_id: index === 1 ? 'story-b' : 'story-a',
+  title: index === 1 ? '第二个故事' : '<img src=x onerror="window.injected=true">同一故事',
+  summary: index === 1 ? '另一摘要' : '<script>window.injected=true</script>共同摘要',
+  model: `local-model-${index}`, created_at_ms: uploadBase - index * 60000,
+  width: 1024, height: 1536, provider_request_id: `provider-${index}`,
+}));
+
+test('漫画按故事合并，同页与跨页保留所有图片及独立元数据，重复结果不重复展示', async ({ page }) => {
+  const calls = await fixtures(page, { comics: (route, url) => route.fulfill({ json: {
+    comics: url.searchParams.has('cursor') ? [comicResults[0], ...comicResults.slice(10)] : comicResults.slice(0, 10),
+    next_cursor: url.searchParams.has('cursor') ? null : 'comic-page-2',
+  } }) });
+  await login(page);
+  await page.locator('#comics-view').click();
+  await expect(page.locator('.comic-card')).toHaveCount(2);
+  const first = page.locator('.comic-card').first();
+  await expect(first.locator('h3')).toHaveText(comicResults[0].title);
+  await expect(first.locator('.story-text')).toHaveText(comicResults[0].summary);
+  await expect(first.locator('.comic-image')).toHaveCount(9);
+  await expect(page.locator('.comic-card').nth(1).locator('.comic-image')).toHaveCount(1);
+  await expect(page.locator('#comic-status')).toContainText('已加载 10 个漫画');
+  await page.locator('#more-comics').click();
+  await expect(first.locator('.comic-image')).toHaveCount(11);
+  await expect(page.locator('.comic-card')).toHaveCount(2);
+  await expect(page.locator('#comic-status')).toContainText('已加载 12 个漫画');
+  await expect(page.locator('#more-comics')).toBeHidden();
+  expect(calls.comics[1].searchParams.get('cursor')).toBe('comic-page-2');
+  expect(calls.comics[0].searchParams.has('date')).toBe(false);
+  for (const comic of comicResults) {
+    const result = page.locator('.comic-result').filter({ has: page.locator(`img[src*="${comic.run_id}"]`) });
+    await expect(result).toHaveCount(1);
+    for (const value of [comic.run_id, comic.model, comic.provider_request_id, '1024 × 1536', 'UTC+8']) {
+      await expect(result).toContainText(value);
+    }
+    await expect(result.locator('img')).toHaveAttribute('loading', 'lazy');
+    await expect(result.locator('img')).toHaveAttribute('src', `/comic/${comic.run_id}?user=${users[0].user_id}`);
+  }
+  await expect(first.locator('script, h3 img')).toHaveCount(0);
+  expect(await page.evaluate(() => window.injected)).toBeUndefined();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(calls.external).toEqual([]);
+});
+
+test('漫画筛选、重置和切换用户清理故事分组及图片去重状态', async ({ page }) => {
+  const calls = await fixtures(page, { comics: (route, url) => {
+    const bob = url.searchParams.get('user') === users[1].user_id;
+    const filtered = url.searchParams.has('date');
+    return route.fulfill({ json: { comics: bob ? [{ ...comicResults[0], title: 'Bob的故事' }]
+      : filtered ? [comicResults[2]] : comicResults.slice(0, 3), next_cursor: null } });
+  } });
+  await login(page);
+  await page.locator('#comics-view').click();
+  await expect(page.locator('.comic-card')).toHaveCount(2);
+  await page.locator('#date').fill('2026-11-22');
+  await page.locator('#apply').click();
+  await expect(page.locator('.comic-card')).toHaveCount(1);
+  await expect(page.locator('.comic-image')).toHaveCount(1);
+  await expect(page.locator('.comic-image')).toHaveAttribute('src', `/comic/${comicResults[2].run_id}?user=${users[0].user_id}`);
+  expect(calls.comics.at(-1).searchParams.get('date')).toBe('2026-11-22');
+  await page.locator('#reset').click();
+  await expect(page.locator('.comic-card')).toHaveCount(2);
+  await expect(page.locator('.comic-image')).toHaveCount(3);
+  await page.locator('.user-button').nth(1).click();
+  await expect(page.locator('.comic-card')).toHaveCount(1);
+  await expect(page.locator('.comic-card h3')).toHaveText('Bob的故事');
+  await expect(page.locator('.comic-image')).toHaveAttribute('src', `/comic/${comicResults[0].run_id}?user=${users[1].user_id}`);
+  await page.locator('.user-button').first().click();
+  await expect(page.locator('.comic-card')).toHaveCount(2);
+  await expect(page.locator('.comic-image')).toHaveCount(3);
+});
+
+test('漫画加载更多迟到不能追加到新用户的故事卡片', async ({ page }) => {
+  let release, requested;
+  const ready = new Promise(resolve => { requested = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  await fixtures(page, { comics: async (route, url) => {
+    if (url.searchParams.has('cursor')) {
+      requested(); await gate;
+      return route.fulfill({ json: { comics: [comicResults[2]], next_cursor: null } }).catch(() => {});
+    }
+    const bob = url.searchParams.get('user') === users[1].user_id;
+    return route.fulfill({ json: { comics: [{ ...comicResults[0], title: bob ? '新用户故事' : '旧用户故事' }], next_cursor: bob ? null : 'next' } });
+  } });
+  await login(page);
+  await page.locator('#comics-view').click();
+  await expect(page.locator('.comic-card h3')).toHaveText('旧用户故事');
+  await page.locator('#more-comics').click(); await ready;
+  await page.locator('.user-button').nth(1).click();
+  await expect(page.locator('.comic-card h3')).toHaveText('新用户故事');
+  release();
+  await expect(page.locator('#notice')).toHaveText('');
+  await expect(page.locator('.comic-image')).toHaveCount(1);
+  await expect(page.locator('#comic-status')).toContainText('已加载 1 个漫画');
+  await expect(page.locator('.comic-image')).toHaveAttribute('src', `/comic/${comicResults[0].run_id}?user=${users[1].user_id}`);
 });
