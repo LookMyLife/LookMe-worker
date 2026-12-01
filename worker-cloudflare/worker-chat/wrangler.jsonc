@@ -1,0 +1,38 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lookme-chat",
+  "account_id": "4bc883fc791d8706160792e5f7b78b64",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-19",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "env": {
+    "dev": {
+      "name": "lookme-chat-dev",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{
+        "pattern": "chat.fudaixuexue.eu.cc",
+        "custom_domain": true,
+        "zone_id": "ad14ac2a1d1f349624f8008f963945dc"
+      }],
+      "vars": {
+        "CHAT_ENABLED": true,
+        "CHAT_MODEL": "@cf/qwen/qwen3.8-27b"
+      },
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "logs": { "enabled": true, "invocation_logs": true }
+      },
+      "ai": { "binding": "AI" },
+      "d1_databases": [{
+        "binding": "DB",
+        "database_name": "lookme-dev",
+        "database_id": "8ca73bf2-a8d9-4d17-a393-105a9f63622d",
+        "migrations_dir": "../worker-upload/migrations"
+      }]
+    }
+  }
+}

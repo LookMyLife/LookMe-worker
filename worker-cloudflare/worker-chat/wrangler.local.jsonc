@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lookme-chat-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-19",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "vars": {
+    "CHAT_ENABLED": false,
+    "CHAT_MODEL": "@cf/qwen/qwen3.8-27b"
+  },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "lookme-dev",
+    "database_id": "00000000-0000-0000-0000-000000000000",
+    "migrations_dir": "../worker-upload/migrations"
+  }]
+}
