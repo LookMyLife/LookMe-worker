@@ -1,0 +1,13 @@
+# Replace or set SITE_ADDRESSES in .env with your ICP-filed Mainland China domain(s).
+# Example (single domain): SITE_ADDRESSES="api.your-icp-domain.com"
+# Example (multi-subdomain): SITE_ADDRESSES="api.your-icp-domain.com, story.your-icp-domain.com, comic.your-icp-domain.com, debug.your-icp-domain.com"
+
+{$SITE_ADDRESSES::80} {
+	encode gzip zstd
+
+	# Preserve client host & proto so lookme-api can route by subdomain or path.
+	reverse_proxy lookme-api:8787 {
+		header_up X-Forwarded-Host {host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

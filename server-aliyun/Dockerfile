@@ -1,0 +1,33 @@
+# Build context must be the LookMe-Worker repository root:
+#   docker build -f server-aliyun/Dockerfile -t lookme-server-aliyun .
+FROM node:24-slim AS builder
+
+WORKDIR /repo
+COPY server-aliyun/package.json server-aliyun/package-lock.json* ./server-aliyun/
+RUN npm --prefix server-aliyun install
+
+COPY worker-cloudflare ./worker-cloudflare
+COPY server-aliyun ./server-aliyun
+
+RUN npm --prefix server-aliyun run build
+
+FROM node:24-slim AS runtime
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=8787
+ENV HOST=0.0.0.0
+ENV SQLITE_DB_PATH=/data/lookme.db
+
+COPY --from=builder /repo/server-aliyun/package.json /repo/server-aliyun/package-lock.json* ./
+RUN npm install --omit=dev
+
+COPY --from=builder /repo/server-aliyun/dist ./dist
+COPY --from=builder /repo/server-aliyun/scripts/migrate.mjs ./scripts/migrate.mjs
+COPY --from=builder /repo/server-aliyun/scripts/import-d1.mjs ./scripts/import-d1.mjs
+COPY --from=builder /repo/worker-cloudflare/worker-upload/migrations ./worker-cloudflare/worker-upload/migrations
+
+RUN mkdir -p /data
+EXPOSE 8787
+
+CMD ["node", "dist/server.mjs"]
