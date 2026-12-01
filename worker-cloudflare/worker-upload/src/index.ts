@@ -1,5 +1,6 @@
 import { decode } from 'jpeg-js';
 import { AuthError, authRoute } from './auth';
+import { DeviceError, deviceRoute } from './devices';
 import { type DispatchEnv, dispatchSafely, insertDispatch, newDispatchVersion } from './outbox';
 
 interface Env extends DispatchEnv {
@@ -118,11 +119,14 @@ async function upload(request: Request, env: Env, ctx: ExecutionContext): Promis
   let form: FormData;
   try { form = await new Response(body, { headers: { 'Content-Type': contentType } }).formData(); }
   catch { throw new HttpError(400, 'invalid_multipart'); }
-  const allowed = new Set(['file', 'client_photo_id', 'source', 'captured_at', 'captured_at_source']);
+  const allowed = new Set(['file', 'client_photo_id', 'source', 'captured_at', 'captured_at_source', 'device_id']);
   for (const key of form.keys()) if (!allowed.has(key)) throw new HttpError(400, 'invalid_fields');
   const clientId = field(form, 'client_photo_id')!;
   const source = field(form, 'source')!;
   if (!UUID.test(clientId) || !['cli', 'apple_app', 'device'].includes(source)) throw new HttpError(400, 'invalid_fields');
+  const rawDeviceId = field(form, 'device_id', true);
+  if (rawDeviceId !== null && !UUID.test(rawDeviceId)) throw new HttpError(400, 'invalid_fields');
+  const deviceId = rawDeviceId ? rawDeviceId.toLowerCase() : null;
   const capturedSource = field(form, 'captured_at_source', true);
   const captured = capturedTime(field(form, 'captured_at', true), capturedSource);
   const capturedMs = captured?.ms ?? null;
@@ -159,8 +163,8 @@ async function upload(request: Request, env: Env, ctx: ExecutionContext): Promis
   const object = await env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: 'image/jpeg' } });
   if (!object) throw new Error('object_not_saved');
   try {
-    const insertPhoto = env.DB.prepare('INSERT INTO photos (photo_id, owner_id, client_photo_id, object_key, sha256, mime_type, byte_size, width, height, source, captured_at_ms, captured_at_source, captured_at_offset_min, uploaded_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, owner, clientId.toLowerCase(), key, hash, 'image/jpeg', bytes.length, size.width, size.height, source, capturedMs, capturedSource, capturedOffset, uploaded);
+    const insertPhoto = env.DB.prepare('INSERT INTO photos (photo_id, owner_id, client_photo_id, object_key, sha256, mime_type, byte_size, width, height, source, captured_at_ms, captured_at_source, captured_at_offset_min, uploaded_at_ms, device_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, owner, clientId.toLowerCase(), key, hash, 'image/jpeg', bytes.length, size.width, size.height, source, capturedMs, capturedSource, capturedOffset, uploaded, deviceId);
     await env.DB.batch(analysisVersion === null ? [insertPhoto] : [insertPhoto, insertDispatch(env.DB, id, analysisVersion, uploaded)]);
   } catch (error) {
     // 并发上传可能已由另一请求落库；不删除可能仍被引用的对象。
@@ -183,11 +187,13 @@ export default {
     try {
       const authResponse = await authRoute(request, env);
       if (authResponse) return authResponse;
+      const deviceResponse = await deviceRoute(request, env.DB, () => authenticate(request, env));
+      if (deviceResponse) return deviceResponse;
       if (new URL(request.url).pathname !== '/photos') return json({ error: 'not_found' }, 404);
       if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
       return await upload(request, env, ctx);
     } catch (error) {
-      if (error instanceof HttpError || error instanceof AuthError) return json({ error: error.code }, error.status);
+      if (error instanceof HttpError || error instanceof AuthError || error instanceof DeviceError) return json({ error: error.code }, error.status);
       // 不记录请求正文、凭据或底层异常，避免意外泄露业务数据。
       return json({ error: 'storage_unavailable' }, 503);
     }

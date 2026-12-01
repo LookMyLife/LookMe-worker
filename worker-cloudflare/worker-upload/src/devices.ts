@@ -1,0 +1,157 @@
+interface DeviceRow {
+  device_id: string;
+  owner_id: string;
+  device_name: string;
+  model: string;
+  paired_at_ms: number;
+  last_seen_at_ms: number;
+  status: string;
+}
+
+export class DeviceError extends Error {
+  constructor(public status: number, public code: string) {
+    super(code);
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const json = (data: unknown, status: number) =>
+  Response.json(data, {
+    status,
+    headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' },
+  });
+
+function formatDevice(row: DeviceRow) {
+  return {
+    device_id: row.device_id,
+    device_name: row.device_name,
+    model: row.model,
+    paired_at: new Date(row.paired_at_ms).toISOString(),
+    last_seen_at: new Date(row.last_seen_at_ms).toISOString(),
+    status: row.status,
+  };
+}
+
+export async function deviceRoute(
+  request: Request,
+  db: D1Database,
+  authenticate: () => Promise<string>,
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+
+  if (path === '/devices') {
+    if (request.method !== 'GET') {
+      return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+    }
+    const owner = await authenticate();
+    const rows = await db
+      .prepare(
+        `SELECT device_id, owner_id, device_name, model, paired_at_ms, last_seen_at_ms, status
+         FROM devices WHERE owner_id = ? AND status = 'active' ORDER BY paired_at_ms DESC`,
+      )
+      .bind(owner)
+      .all<DeviceRow>();
+    return json({ devices: (rows.results ?? []).map(formatDevice) }, 200);
+  }
+
+  if (path === '/devices/pair') {
+    if (request.method !== 'POST') {
+      return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    }
+    const owner = await authenticate();
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      throw new DeviceError(400, 'invalid_json');
+    }
+    const rawId = typeof body.device_id === 'string' ? body.device_id.trim().toLowerCase() : '';
+    const deviceName = typeof body.device_name === 'string' && body.device_name.trim()
+      ? body.device_name.trim().slice(0, 64)
+      : 'LookMe Device';
+    const model = typeof body.model === 'string' && body.model.trim()
+      ? body.model.trim().slice(0, 64)
+      : 'LookMe Device';
+    if (!UUID.test(rawId)) {
+      throw new DeviceError(400, 'invalid_device_id');
+    }
+
+    const now = Date.now();
+    const existing = await db
+      .prepare(
+        `SELECT device_id, owner_id, device_name, model, paired_at_ms, last_seen_at_ms, status
+         FROM devices WHERE device_id = ?`,
+      )
+      .bind(rawId)
+      .first<DeviceRow>();
+
+    if (existing && existing.status === 'active' && existing.owner_id !== owner) {
+      throw new DeviceError(409, 'device_already_paired');
+    }
+
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE devices
+           SET owner_id = ?, device_name = ?, model = ?, last_seen_at_ms = ?, status = 'active'
+           WHERE device_id = ?`,
+        )
+        .bind(owner, deviceName, model, now, rawId)
+        .run();
+      return json(
+        formatDevice({
+          device_id: rawId,
+          owner_id: owner,
+          device_name: deviceName,
+          model,
+          paired_at_ms: existing.owner_id === owner ? existing.paired_at_ms : now,
+          last_seen_at_ms: now,
+          status: 'active',
+        }),
+        200,
+      );
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO devices (device_id, owner_id, device_name, model, paired_at_ms, last_seen_at_ms, status)
+         VALUES (?, ?, ?, ?, ?, ?, 'active')`,
+      )
+      .bind(rawId, owner, deviceName, model, now, now)
+      .run();
+
+    return json(
+      formatDevice({
+        device_id: rawId,
+        owner_id: owner,
+        device_name: deviceName,
+        model,
+        paired_at_ms: now,
+        last_seen_at_ms: now,
+        status: 'active',
+      }),
+      201,
+    );
+  }
+
+  const singleMatch = /^\/devices\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(path);
+  if (singleMatch) {
+    if (request.method !== 'DELETE') {
+      return new Response(null, { status: 405, headers: { Allow: 'DELETE' } });
+    }
+    const owner = await authenticate();
+    const deviceId = singleMatch[1].toLowerCase();
+    const result = await db
+      .prepare(`UPDATE devices SET status = 'unpaired', last_seen_at_ms = ? WHERE device_id = ? AND owner_id = ? AND status = 'active'`)
+      .bind(Date.now(), deviceId, owner)
+      .run();
+    if (!result.meta.changes) {
+      throw new DeviceError(404, 'device_not_found');
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  return null;
+}
