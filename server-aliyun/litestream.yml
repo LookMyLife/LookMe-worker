@@ -1,0 +1,14 @@
+# Continuous SQLite WAL backup to Aliyun OSS (S3-compatible endpoint).
+# Uses LITESTREAM_ACCESS_KEY_ID / LITESTREAM_SECRET_ACCESS_KEY / OSS_BACKUP_BUCKET / OSS_S3_ENDPOINT from .env.
+dbs:
+  - path: /data/lookme.db
+    replicas:
+      - type: s3
+        bucket: ${OSS_BACKUP_BUCKET}
+        path: backups/lookme.db
+        endpoint: ${OSS_S3_ENDPOINT}
+        region: ${OSS_REGION}
+        access-key-id: ${OSS_ACCESS_KEY_ID}
+        secret-access-key: ${OSS_ACCESS_KEY_SECRET}
+        sync-interval: 10s
+        retention: 168h

@@ -1,0 +1,60 @@
+services:
+  lookme-api:
+    build:
+      context: ..
+      dockerfile: server-aliyun/Dockerfile
+    container_name: lookme-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PORT=8787
+      - HOST=0.0.0.0
+      - SQLITE_DB_PATH=/data/lookme.db
+    volumes:
+      - ./data:/data
+    # 默认直接暴露端口供「公网 IP + 端口」联调；
+    # 域名备案后启用 Caddy HTTPS 时，可在 .env 设置 LISTEN_ADDR=127.0.0.1:8787 并加 --profile tls 启动。
+    ports:
+      - "${LISTEN_ADDR:-0.0.0.0:8787}:8787"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # 域名完成 ICP 备案后启用自动 HTTPS：docker compose --profile tls up -d
+  caddy:
+    image: caddy:2-alpine
+    container_name: lookme-caddy
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      - lookme-api
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file:
+      - .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # Optional: continuous SQLite WAL replication to same-region Aliyun OSS (internal network = free egress).
+  # Enable with: docker compose --profile backup up -d
+  litestream:
+    image: litestream/litestream:0.3
+    container_name: lookme-litestream
+    profiles: ["backup"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    volumes:
+      - ./data:/data
+      - ./litestream.yml:/etc/litestream.yml:ro
+
+volumes:
+  caddy_data:
+  caddy_config:

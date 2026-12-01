@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "#worker-registry": ["./src/worker-registry.stub.d.ts"]
+    }
+  },
+  "exclude": ["src/worker-registry.ts"]
+}
