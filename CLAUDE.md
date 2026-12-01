@@ -66,10 +66,10 @@ npm run build             # wrangler deploy --env dev --dry-run，不上线
 
 ## 图片转文字 Queue Worker
 
-`worker-cloudflare/worker-image2txt/` 只导出 `queue()`，关闭 workers.dev、预览 URL 和 HTTP 路由。消息只含 `{ photo_id, analysis_version: "v2" }`；从 D1 取可信 object_key，再读取同一私有 `PHOTOS`，核对大小和 SHA-256 后调用原生 Workers AI Gemma 并写入 `photo_analyses`。上传Worker通过Outbox自动投递新上传，旧照片不自动补跑。配置及固定部署入口见 `worker-cloudflare/PIPELINE.md`。
+`worker-cloudflare/worker-image2txt/` 只导出 `queue()`，关闭 workers.dev、预览 URL 和 HTTP 路由。消息只含 `{ photo_id, analysis_version }`（当前默认 `v3`）；从 D1 取可信 object_key，再读取同一私有 `PHOTOS`，核对大小和 SHA-256 后调用原生 Workers AI Gemma 并写入 `photo_analyses`。上传Worker通过Outbox自动投递新上传，旧照片不自动补跑。配置及固定部署入口见 `worker-cloudflare/PIPELINE.md`。
 
 - AI配置集中在 `worker-cloudflare/config/analysis-profiles.json`，指纹锁在同目录lock文件；运行时及发布前校验，`profiles:lock`只追加新版本。默认版本仅影响新上传，已有Outbox按原版本消费。
-- `v2` 固定 `@cf/google/gemma-4-26b-a4b-it`，通过 `AI` binding 调用，关闭 thinking、最多512 completion tokens、非streaming、中文事实描述。无需 Moondream Secret；v1保留历史语义，不自动映射为v2。改模型/语义要新版本，不能覆盖已有分析。
+- `v2` 固定 `@cf/google/gemma-4-26b-a4b-it`，通过 `AI` binding 调用，关闭 thinking、最多512 completion tokens、非streaming、中文事实描述。`v3` 同为该模型与参数，额外把照片拍摄时间（`captured_at_ms` + `captured_at_offset_min`，回退 profile `timezone`）注入提示词，避免凭光线误判一天中的时段。无需 Moondream Secret；v1保留历史语义，不自动映射为 v2/v3。改模型/语义要新版本，不能覆盖已有分析。
 - 条件更新原子领取；lease 120 秒，准备阶段最多领取 5 次并退避重试；模型请求及正文合计超时 45 秒。
 - 发请求前持久化 provider_attempt_id；只有成功响应才允许调用。模型 timeout、断连、错误响应或持久化不确定进入 needs_review，绝不自动清除调用标记/盲重调。未提交的过期任务可重领；已提交的过期任务需核查。
 - 仅 succeeded 落库后 ack；其他失败 retry，由配置的 8 次重试上限转 DLQ，不自动消费/重放 DLQ。队列/DLQ、远端迁移、Secret、部署、真实模型调用需要另行授权。
@@ -123,6 +123,8 @@ CLI 必须显式选择 `--local` 或 `--remote`；后者固定 `dev`。远端 SQ
 
 - `0006_comic_runs.sql` adds owner-scoped comic generation history only. / 只新增按用户隔离的手动漫画历史表，不改旧任务、不回填。
 - `0007_user_usernames.sql` 为 users 增加可空唯一 username（与 user_id 1:1，大小写不敏感）；历史补建用户为 NULL 待 rename-user 命名，不自动生成用户名。
+- `0008_password_sessions.sql`：版本化密码 KDF（PBKDF2-SHA256，100000 次）、Token 设备标记与有效设备唯一索引、密码重置撤销设备会话的触发器、登录限流表。
+- `0009_photo_capture_offset.sql`：photos 增加可空 `captured_at_offset_min`（拍摄时刻的 UTC 偏移分钟，从客户端拍摄时间的时区偏移解析；无时区偏移的本地时间默认东八区），供摘要生成判断时段。
 
 `skills/deploy_cloudflare/references/schema.sql` 是当前完整结构快照，**不是应覆盖到 0001 的迁移文件**。修改数据库需新增版本化迁移，并同步完整快照。从仓库根目录重新生成可视化：
 

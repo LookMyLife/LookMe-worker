@@ -1,4 +1,4 @@
--- LookMe D1 当前完整结构快照（0001 + 0002 + 0003 + 0004 + 0005 + 0006 + 0007 + 0008）；已有库只应用缺失的版本化迁移。
+-- LookMe D1 当前完整结构快照（0001 + 0002 + 0003 + 0004 + 0005 + 0006 + 0007 + 0008 + 0009）；已有库只应用缺失的版本化迁移。
 -- 时间统一为 UTC Unix 毫秒；owner_id 来自认证，不接受客户端自报。
 CREATE TABLE photos (
   photo_id TEXT PRIMARY KEY NOT NULL,
@@ -18,6 +18,8 @@ CREATE TABLE photos (
   UNIQUE(owner_id, client_photo_id),
   UNIQUE(owner_id, photo_id)
 );
+ALTER TABLE photos ADD COLUMN captured_at_offset_min INTEGER
+  CHECK(captured_at_offset_min IS NULL OR (captured_at_offset_min BETWEEN -840 AND 840));
 
 CREATE TABLE comic_jobs (
   job_id TEXT PRIMARY KEY NOT NULL,

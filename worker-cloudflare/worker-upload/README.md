@@ -99,7 +99,7 @@ Passwords use a random 16-byte salt, versioned PBKDF2-SHA256 (100,000 iterations
 | `file` | 恰好一张 JPEG，非空、≤ 2 MiB，每条边 ≤ 2048 px，真实解码校验 |
 | `client_photo_id` | 稳定 UUID；重试相同照片时复用 |
 | `source` | `cli`、`apple_app`、`device` |
-| `captured_at` | 可选 RFC 3339，必须含时区，最多毫秒精度 |
+| `captured_at` | 可选 RFC 3339，最多毫秒精度；含时区偏移时按该偏移解释，不含时区偏移时默认东八区北京时间 |
 | `captured_at_source` | 与拍摄时间成对；`exif`、`apple_photos`、`device`、`manual` |
 
 请求总量上限 3 MiB，限制实际流式读取量。拒绝未知/重复字段。上传副本应事先旋转、转 sRGB 并移除 GPS；服务端验证但不重编码或清除 EXIF。

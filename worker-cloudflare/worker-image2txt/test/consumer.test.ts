@@ -440,3 +440,49 @@ describe('Gemma 版本与完整输出', () => {
     expect(runAI).toHaveBeenCalledOnce();
   });
 });
+
+describe('v3 拍摄时间上下文', () => {
+  const bodyV3 = (id: string) => ({ photo_id: id, analysis_version: 'v3' });
+  const v3Prompt = analysisProfiles.profiles.v3.prompt;
+  const textParts = (input: any) => input.messages[0].content.filter((c: any) => c.type === 'text').map((c: any) => c.text);
+
+  it('有拍摄时间与偏移时注入本地时间，用于避免凭光线误判时段', async () => {
+    const { id } = await seed();
+    const capturedMs = Date.parse('2026-11-27T08:30:00+08:00');
+    await db.prepare('UPDATE photos SET captured_at_ms = ?, captured_at_source = ?, captured_at_offset_min = ? WHERE photo_id = ?')
+      .bind(capturedMs, 'exif', 480, id).run();
+    runAI.mockImplementationOnce(async (_model, input) => {
+      const texts = textParts(input);
+      expect(texts[0]).toBe(v3Prompt);
+      expect(texts[1]).toContain('2026-11-27 08:30:00');
+      expect(texts[1]).toContain('UTC+08:00');
+      return ok();
+    });
+    expect((await deliver(bodyV3(id))).ack).toHaveBeenCalledOnce();
+  });
+
+  it('无偏移的历史照片回退 profile timezone 计算本地时间', async () => {
+    const { id } = await seed();
+    const capturedMs = Date.parse('2026-11-27T08:30:00Z');
+    await db.prepare('UPDATE photos SET captured_at_ms = ?, captured_at_source = ?, captured_at_offset_min = NULL WHERE photo_id = ?')
+      .bind(capturedMs, 'exif', id).run();
+    runAI.mockImplementationOnce(async (_model, input) => {
+      const texts = textParts(input);
+      expect(texts[1]).toContain('16:30:00');
+      expect(texts[1]).toContain('UTC+08:00');
+      return ok();
+    });
+    expect((await deliver(bodyV3(id))).ack).toHaveBeenCalledOnce();
+  });
+
+  it('无拍摄时间的照片不注入时间，也绝不用上传时间判断时段', async () => {
+    const { id } = await seed();
+    runAI.mockImplementationOnce(async (_model, input) => {
+      const texts = textParts(input);
+      expect(texts).toHaveLength(1);
+      expect(texts[0]).toBe(v3Prompt);
+      return ok();
+    });
+    expect((await deliver(bodyV3(id))).ack).toHaveBeenCalledOnce();
+  });
+});

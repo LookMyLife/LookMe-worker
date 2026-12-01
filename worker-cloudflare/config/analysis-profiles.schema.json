@@ -22,7 +22,8 @@
             "model": { "type": "string", "pattern": "^@cf/[a-z0-9._-]+/[A-Za-z0-9._-]+$" },
             "prompt": { "type": "string", "minLength": 1, "maxLength": 16000 },
             "max_completion_tokens": { "type": "integer", "minimum": 1, "maximum": 4096 },
-            "enable_thinking": { "type": "boolean" }
+            "enable_thinking": { "type": "boolean" },
+            "timezone": { "type": "string", "minLength": 1, "maxLength": 64, "description": "可选；设置后把照片拍摄/上传时间按该 IANA 时区注入提示词，用于避免凭光线误判一天中的时段。" }
           }
         }
       }

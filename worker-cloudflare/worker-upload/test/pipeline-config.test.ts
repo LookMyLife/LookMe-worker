@@ -65,13 +65,13 @@ it('lock-profiles仅追加新版本，拒绝改变已有版本且失败时不改
     await expect(lockNewProfiles(temp)).rejects.toThrow('拒绝覆盖/删除既有版本');
     expect(await readFile(lockPath, 'utf8')).toBe(before);
     source.profiles.v2.prompt = oldPrompt;
-    source.profiles.v3 = { ...source.profiles.v2, prompt: '这是新的配置版本' };
-    source.default_version = 'v3';
+    source.profiles.v4 = { ...source.profiles.v2, prompt: '这是新的配置版本' };
+    source.default_version = 'v4';
     await writeFile(sourcePath, JSON.stringify(source));
-    expect(await lockNewProfiles(temp)).toEqual(['v3']);
+    expect(await lockNewProfiles(temp)).toEqual(['v4']);
     const after = JSON.parse(await readFile(lockPath, 'utf8'));
     expect(after.profiles.v2).toBe(JSON.parse(before).profiles.v2);
-    expect(after.profiles.v3).toMatch(/^[a-f0-9]{64}$/);
+    expect(after.profiles.v4).toMatch(/^[a-f0-9]{64}$/);
     expect(await lockNewProfiles(temp)).toEqual([]);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });

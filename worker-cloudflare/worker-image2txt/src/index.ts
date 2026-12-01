@@ -1,4 +1,4 @@
-import { AnalysisConfigError, getAnalysisProfile, isAnalysisVersion } from '../../shared/analysis-config';
+import { AnalysisConfigError, getAnalysisProfile, isAnalysisVersion, type AnalysisProfile } from '../../shared/analysis-config';
 import { imageDataUrl, readBounded } from './bytes';
 import { MessageLog } from './logging';
 import { caption, ProviderUncertain, PROVIDER_TIMEOUT_MS } from './workers-ai';
@@ -6,6 +6,30 @@ import { Store } from './store';
 import { type AnalysisMessage, type Env, type Photo, MAX_IMAGE_BYTES, retrySeconds } from './types';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// 用 IANA 时区名把绝对时刻换算为相对 UTC 的偏移分钟；用于历史照片缺少拍摄时区偏移时的回退。
+function timezoneOffsetMinutes(tz: string, epochMs: number): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, hourCycle: 'h23',
+  }).formatToParts(new Date(epochMs));
+  const get = (type: string) => Number(parts.find(p => p.type === type)?.value ?? 0);
+  const asUTC = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+  return Math.round((asUTC - epochMs) / 60000);
+}
+
+// 只有分析版本配置了时区、且照片有拍摄时间时才注入本地时间；上传时间不用于时段判断。
+function timeContextText(photo: Photo, profile: AnalysisProfile): string | null {
+  if (photo.captured_at_ms == null || profile.timezone == null) return null;
+  const offsetMin = photo.captured_at_offset_min ?? timezoneOffsetMinutes(profile.timezone, photo.captured_at_ms);
+  const local = new Date(photo.captured_at_ms + offsetMin * 60000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const localText = `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())} ${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}:${pad(local.getUTCSeconds())}`;
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMin);
+  const offsetText = `UTC${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+  return `拍摄时间（本地）：${localText}（${offsetText}）。`;
+}
 
 function parseMessage(body: unknown): AnalysisMessage | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -86,7 +110,8 @@ export function createWorker(deps: Dependencies = { now: Date.now }) {
     if (!submitted) { log.retry('lease_lost_before_submission'); return; }
     let result;
     try {
-      result = await log.step('call_provider', () => caption(image, env.AI, PROVIDER_TIMEOUT_MS, profile),
+      const timeContext = timeContextText(photo, profile);
+      result = await log.step('call_provider', () => caption(image, env.AI, PROVIDER_TIMEOUT_MS, profile, timeContext),
         { timeout_ms: PROVIDER_TIMEOUT_MS });
     } catch (error) {
       const code = error instanceof ProviderUncertain ? error.code : 'provider_outcome_unknown';

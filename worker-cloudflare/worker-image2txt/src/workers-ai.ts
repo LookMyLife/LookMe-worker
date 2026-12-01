@@ -16,7 +16,7 @@ export interface Caption {
 }
 
 // 原生 AI binding；不使用外部厂商 Secret，不启用 Gateway/SDK 自动重试。
-export async function caption(imageUrl: string, ai: ImageAnalysisAI, timeoutMs = PROVIDER_TIMEOUT_MS, profile: AnalysisProfile = DEFAULT_ANALYSIS_PROFILE): Promise<Caption> {
+export async function caption(imageUrl: string, ai: ImageAnalysisAI, timeoutMs = PROVIDER_TIMEOUT_MS, profile: AnalysisProfile = DEFAULT_ANALYSIS_PROFILE, timeContext: string | null = null): Promise<Caption> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const timeout = new Promise<never>((_, reject) => {
@@ -32,6 +32,7 @@ export async function caption(imageUrl: string, ai: ImageAnalysisAI, timeoutMs =
         messages: [{ role: 'user', content: [
           { type: 'image_url', image_url: { url: imageUrl } },
           { type: 'text', text: profile.prompt },
+          ...(timeContext ? [{ type: 'text' as const, text: timeContext }] : []),
         ] }],
         stream: false,
         max_completion_tokens: profile.max_completion_tokens,

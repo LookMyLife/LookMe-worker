@@ -127,7 +127,7 @@ CREATE INDEX photo_analyses_status_retry ON photo_analyses(status, next_attempt_
 );
 CREATE INDEX photo_analysis_dispatch_pending
   ON photo_analysis_dispatch(dispatch_after_ms, lease_until_ms)
-  WHERE published_at_ms IS NULL</pre></details></section><section id="photos"><h2>photos</h2><div class="scroll"><table><thead><tr><th>字段</th><th>类型</th><th>键</th><th>空值</th><th>默认值</th></tr></thead><tbody><tr><td><code>photo_id</code></td><td>TEXT</td><td>PK UK</td><td>必填</td><td><code>—</code></td></tr><tr><td><code>owner_id</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>client_photo_id</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>object_key</code></td><td>TEXT</td><td>UK</td><td>必填</td><td><code>—</code></td></tr><tr><td><code>sha256</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>mime_type</code></td><td>TEXT</td><td></td><td>必填</td><td><code>&#x27;image/jpeg&#x27;</code></td></tr><tr><td><code>byte_size</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>width</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>height</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>source</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>captured_at_ms</code></td><td>INTEGER</td><td></td><td>可空</td><td><code>—</code></td></tr><tr><td><code>captured_at_source</code></td><td>TEXT</td><td></td><td>可空</td><td><code>—</code></td></tr><tr><td><code>uploaded_at_ms</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr></tbody></table></div><h3>唯一键（含复合键）</h3><ul><li><code>UNIQUE / PK (owner_id, photo_id)</code></li><li><code>UNIQUE / PK (owner_id, client_photo_id)</code></li><li><code>UNIQUE / PK (object_key)</code></li><li><code>UNIQUE / PK (photo_id)</code></li></ul><details><summary>完整表定义与索引 · 含 CHECK 约束</summary><pre>CREATE TABLE photos (
+  WHERE published_at_ms IS NULL</pre></details></section><section id="photos"><h2>photos</h2><div class="scroll"><table><thead><tr><th>字段</th><th>类型</th><th>键</th><th>空值</th><th>默认值</th></tr></thead><tbody><tr><td><code>photo_id</code></td><td>TEXT</td><td>PK UK</td><td>必填</td><td><code>—</code></td></tr><tr><td><code>owner_id</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>client_photo_id</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>object_key</code></td><td>TEXT</td><td>UK</td><td>必填</td><td><code>—</code></td></tr><tr><td><code>sha256</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>mime_type</code></td><td>TEXT</td><td></td><td>必填</td><td><code>&#x27;image/jpeg&#x27;</code></td></tr><tr><td><code>byte_size</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>width</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>height</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>source</code></td><td>TEXT</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>captured_at_ms</code></td><td>INTEGER</td><td></td><td>可空</td><td><code>—</code></td></tr><tr><td><code>captured_at_source</code></td><td>TEXT</td><td></td><td>可空</td><td><code>—</code></td></tr><tr><td><code>uploaded_at_ms</code></td><td>INTEGER</td><td></td><td>必填</td><td><code>—</code></td></tr><tr><td><code>captured_at_offset_min</code></td><td>INTEGER</td><td></td><td>可空</td><td><code>—</code></td></tr></tbody></table></div><h3>唯一键（含复合键）</h3><ul><li><code>UNIQUE / PK (owner_id, photo_id)</code></li><li><code>UNIQUE / PK (owner_id, client_photo_id)</code></li><li><code>UNIQUE / PK (object_key)</code></li><li><code>UNIQUE / PK (photo_id)</code></li></ul><details><summary>完整表定义与索引 · 含 CHECK 约束</summary><pre>CREATE TABLE photos (
   photo_id TEXT PRIMARY KEY NOT NULL,
   owner_id TEXT NOT NULL,
   client_photo_id TEXT NOT NULL,
@@ -140,7 +140,8 @@ CREATE INDEX photo_analysis_dispatch_pending
   source TEXT NOT NULL CHECK(source IN (&#x27;cli&#x27;,&#x27;apple_app&#x27;,&#x27;device&#x27;)),
   captured_at_ms INTEGER,
   captured_at_source TEXT CHECK(captured_at_source IN (&#x27;exif&#x27;,&#x27;apple_photos&#x27;,&#x27;device&#x27;,&#x27;manual&#x27;)),
-  uploaded_at_ms INTEGER NOT NULL,
+  uploaded_at_ms INTEGER NOT NULL, captured_at_offset_min INTEGER
+  CHECK(captured_at_offset_min IS NULL OR (captured_at_offset_min BETWEEN -840 AND 840)),
   CHECK((captured_at_ms IS NULL) = (captured_at_source IS NULL)),
   UNIQUE(owner_id, client_photo_id),
   UNIQUE(owner_id, photo_id)
@@ -317,6 +318,7 @@ CREATE UNIQUE INDEX users_username_unique ON users(username COLLATE NOCASE) WHER
         INTEGER captured_at_ms &quot;nullable&quot;
         TEXT captured_at_source &quot;nullable&quot;
         INTEGER uploaded_at_ms &quot;NOT NULL&quot;
+        INTEGER captured_at_offset_min &quot;nullable&quot;
     }
     stories {
         TEXT story_id PK,UK &quot;NOT NULL&quot;
@@ -391,4 +393,4 @@ CREATE UNIQUE INDEX users_username_unique ON users(username COLLATE NOCASE) WHER
     users ||..o{ story_runs : &quot;owner_id / DELETE RESTRICT&quot;
     users ||..o| user_passwords : &quot;user_id / DELETE CASCADE&quot;
     users ||..o{ user_tokens : &quot;user_id / DELETE RESTRICT&quot;
-</pre></section><footer>来源 SHA-256：6213051c7a4f0561c112a256e2f317f560ff40db13072865faf8f05018bdf356<br>修改 schema.sql 后运行生成命令，或使用 --watch 自动重新生成。本页面为静态快照，已打开的页面需刷新；此工具不修改迁移或远端数据库。</footer></main></body></html>
+</pre></section><footer>来源 SHA-256：61f0f0fb240e6b307f9cd09e743caf7aca938061d344eab3be805149267adf6c<br>修改 schema.sql 后运行生成命令，或使用 --watch 自动重新生成。本页面为静态快照，已打开的页面需刷新；此工具不修改迁移或远端数据库。</footer></main></body></html>

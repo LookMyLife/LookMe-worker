@@ -10,7 +10,7 @@ export class Store {
   }
 
   photo() {
-    return this.db.prepare('SELECT photo_id, object_key, sha256, mime_type, byte_size FROM photos WHERE photo_id = ?')
+    return this.db.prepare('SELECT photo_id, object_key, sha256, mime_type, byte_size, captured_at_ms, captured_at_offset_min FROM photos WHERE photo_id = ?')
       .bind(this.key.photo_id).first<Photo>();
   }
 

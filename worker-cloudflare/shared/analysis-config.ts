@@ -7,13 +7,19 @@ export interface AnalysisProfile {
   readonly prompt: string;
   readonly max_completion_tokens: number;
   readonly enable_thinking: boolean;
+  readonly timezone?: string;
 }
 export class AnalysisConfigError extends Error {
   constructor(readonly code: string) { super(code); }
 }
 const versionPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const fields = ['adapter', 'enable_thinking', 'max_completion_tokens', 'model', 'prompt'];
+const baseFields = ['adapter', 'enable_thinking', 'max_completion_tokens', 'model', 'prompt'];
+const optionalFields = ['timezone'];
+const allowedFields = [...baseFields, ...optionalFields];
 const record = (value: unknown) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function isValidTimezone(tz: string): boolean {
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
+}
 if (Object.keys(source).sort().join(',') !== '$schema,default_version,profiles,schema_version'
   || source.$schema !== './analysis-profiles.schema.json' || !record(source.profiles)
   || Object.keys(source.profiles).length < 1 || Object.keys(source.profiles).length > 100
@@ -25,11 +31,14 @@ if (Object.keys(source).sort().join(',') !== '$schema,default_version,profiles,s
 }
 const profiles: Readonly<Record<string, AnalysisProfile>> = Object.freeze(Object.fromEntries(
   Object.entries(source.profiles).map(([version, value]) => {
-    if (!versionPattern.test(version) || lock.retired_versions.includes(version) || Object.keys(value).sort().join(',') !== fields.join(',')
+    if (!versionPattern.test(version) || lock.retired_versions.includes(version)
+      || baseFields.some(field => !Object.hasOwn(value, field))
+      || Object.keys(value).some(field => !allowedFields.includes(field))
       || value.adapter !== 'workers-ai-chat' || !/^@cf\/[a-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(value.model)
       || typeof value.prompt !== 'string' || !value.prompt.trim() || value.prompt.length > 16000
       || !Number.isInteger(value.max_completion_tokens) || value.max_completion_tokens < 1 || value.max_completion_tokens > 4096
-      || typeof value.enable_thinking !== 'boolean') throw new AnalysisConfigError('invalid_analysis_profile');
+      || typeof value.enable_thinking !== 'boolean'
+      || ('timezone' in value && (typeof value.timezone !== 'string' || !isValidTimezone(value.timezone)))) throw new AnalysisConfigError('invalid_analysis_profile');
     return [version, Object.freeze({ ...value, adapter: 'workers-ai-chat' as const })];
   }),
 ));

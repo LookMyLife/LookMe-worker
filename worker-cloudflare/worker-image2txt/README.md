@@ -27,7 +27,7 @@
 ```json
 {
   "photo_id": "00000000-0000-4000-8000-000000000001",
-  "analysis_version": "v2"
+  "analysis_version": "v3"
 }
 ```
 
@@ -42,9 +42,9 @@
 ### 版本隔离
 
 - `v1` 固定为历史 Moondream 语义，**不改为 Gemma 的别名**。现有 v1 数据保留；v1记录为退役版本，本消费者拒绝旧v1消息并让其进入DLQ，不重新调用 Moondream。
-- 当前默认`v2`固定使用Gemma模型、简体中文事实描述、512 completion tokens、关闭thinking、非streaming。模型/prompt/参数来自共享的 `../config/analysis-profiles.json`，运行时及部署前都校验版本锁。新增版本可配置，旧版本不能重写。
+- 当前默认`v3`固定使用Gemma模型、简体中文事实描述、512 completion tokens、关闭thinking、非streaming；额外把照片拍摄时间（`captured_at_ms` + `captured_at_offset_min`，回退 profile `timezone`）注入提示词，避免凭光线误判一天中的时段。`v2`为同模型的旧版本，不含时间注入。模型/prompt/参数来自共享的 `../config/analysis-profiles.json`，运行时及部署前都校验版本锁。新增版本可配置，旧版本不能重写。
 - 唯一键仍为 `(photo_id, analysis_version)`。已有同版本记录的 model 不匹配时不领取、不覆盖、不调用，输出 `analysis_model_mismatch`。
-- 后续改变模型/提示词/生成参数，需新增分析版本，不能静默覆盖历史结果。当前结构已支持新版本，不需要为 v2 另加数据库迁移。
+- 后续改变模型/提示词/生成参数，需新增分析版本，不能静默覆盖历史结果。`photo_analyses` 表结构已支持多版本；`v3` 依赖 `photos` 的 `captured_at_offset_min` 列（迁移 `0009`），无此列的历史照片回退 profile `timezone`，无拍摄时间的照片不注入时间。
 
 ## 原生 Workers AI 调用
 

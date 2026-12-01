@@ -56,6 +56,7 @@ describe('本地真实 D1/R2 上传', () => {
     expect(row.owner_id).toBe('test-owner');
     expect(row.width).toBe(2);
     expect(row.sha256).toHaveLength(64);
+    expect(row.captured_at_offset_min).toBe(480);
     const object = await bucket.get(row.object_key);
     expect(object!.httpMetadata.contentType).toBe('image/jpeg');
     expect(new Uint8Array(await object!.arrayBuffer())).toEqual(image());
@@ -81,12 +82,23 @@ describe('本地真实 D1/R2 上传', () => {
     expect((await upload(data)).status).toBe(400);
     expect((await upload(form('bad-id'))).status).toBe(400);
   });
-  it('拒绝错误日期、无时区及拍摄时间字段不成对', async () => {
+  it('拒绝错误日期及拍摄时间字段不成对', async () => {
     for (const metadata of [
       { captured_at: '2026-02-30T10:00:00Z', captured_at_source: 'manual' },
-      { captured_at: '2026-11-19T10:00:00', captured_at_source: 'manual' },
       { captured_at: '2026-11-19T10:00:00Z' },
     ]) expect((await upload(form(undefined, image(), metadata))).status).toBe(400);
+  });
+  it('无时区偏移的拍摄时间默认东八区北京时间', async () => {
+    const id = crypto.randomUUID();
+    const metadata = { captured_at: '2026-11-19T10:00:00', captured_at_source: 'manual' };
+    const first = await upload(form(id, image(), metadata));
+    expect(first.status).toBe(201);
+    const result = await first.json() as any;
+    // 10:00 东八区 = 02:00 UTC。
+    expect(result.captured_at).toBe('2026-11-19T02:00:00.000Z');
+    const row = await db.prepare('SELECT captured_at_offset_min, captured_at_ms FROM photos WHERE photo_id=?').bind(result.photo_id).first() as any;
+    expect(row.captured_at_offset_min).toBe(480);
+    expect(row.captured_at_ms).toBe(Date.parse('2026-11-19T02:00:00.000Z'));
   });
   it('拒绝空文件、非 JPEG、伪造文件头和不可解码 JPEG', async () => {
     expect((await upload(form(undefined, new Uint8Array()))).status).toBe(400);

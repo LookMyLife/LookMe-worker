@@ -12,6 +12,7 @@ interface Photo {
   source: string;
   captured_at_ms: number | null;
   captured_at_source: string | null;
+  captured_at_offset_min: number | null;
   uploaded_at_ms: number;
 }
 class HttpError extends Error {
@@ -69,16 +70,19 @@ function field(form: FormData, name: string, optional = false): string | null {
   if (values.length !== 1 || typeof values[0] !== 'string' || !values[0]) throw new HttpError(400, 'invalid_fields');
   return values[0];
 }
-function capturedTime(value: string | null, source: string | null): number | null {
+function capturedTime(value: string | null, source: string | null): { ms: number; offsetMin: number } | null {
   if (value === null && source === null) return null;
   if (!value || !source || !['exif', 'apple_photos', 'device', 'manual'].includes(source)) throw new HttpError(400, 'invalid_captured_at');
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})?$/.exec(value);
   if (!match) throw new HttpError(400, 'invalid_captured_at');
-  const [, year, month, day, hour, minute, second] = match;
+  const [, year, month, day, hour, minute, second, offset] = match;
   const days = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
-  const time = Date.parse(value);
-  if (Number(month) < 1 || Number(month) > 12 || Number(day) < 1 || Number(day) > days || Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59 || !Number.isFinite(time)) throw new HttpError(400, 'invalid_captured_at');
-  return time;
+  if (Number(month) < 1 || Number(month) > 12 || Number(day) < 1 || Number(day) > days || Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) throw new HttpError(400, 'invalid_captured_at');
+  // 无时区偏移的本地时间默认按东八区北京时间解释；带偏移的按该偏移解释。
+  const offsetMin = offset === undefined ? 480 : offset === 'Z' ? 0 :
+    (offset[0] === '-' ? -1 : 1) * (Number(offset.slice(1, 3)) * 60 + Number(offset.slice(4, 6)));
+  const ms = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second)) - offsetMin * 60000;
+  return { ms, offsetMin };
 }
 // 先检查 SOF 尺寸，避免为超过边长限制的图像分配解码内存。
 function dimensions(bytes: Uint8Array): { width: number; height: number } {
@@ -121,6 +125,8 @@ async function upload(request: Request, env: Env, ctx: ExecutionContext): Promis
   if (!UUID.test(clientId) || !['cli', 'apple_app', 'device'].includes(source)) throw new HttpError(400, 'invalid_fields');
   const capturedSource = field(form, 'captured_at_source', true);
   const captured = capturedTime(field(form, 'captured_at', true), capturedSource);
+  const capturedMs = captured?.ms ?? null;
+  const capturedOffset = captured?.offsetMin ?? null;
   const files = form.getAll('file');
   if (files.length !== 1 || typeof files[0] === 'string') throw new HttpError(400, 'invalid_file');
   const file = files[0];
@@ -134,9 +140,9 @@ async function upload(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (image.width !== size.width || image.height !== size.height) throw new Error('dimensions');
   } catch { throw new HttpError(415, 'invalid_jpeg'); }
   const hash = await digest(bytes);
-  const lookup = () => env.DB.prepare('SELECT photo_id, sha256, source, captured_at_ms, captured_at_source, uploaded_at_ms FROM photos WHERE owner_id = ? AND client_photo_id = ?').bind(owner, clientId.toLowerCase()).first<Photo>();
+  const lookup = () => env.DB.prepare('SELECT photo_id, sha256, source, captured_at_ms, captured_at_source, captured_at_offset_min, uploaded_at_ms FROM photos WHERE owner_id = ? AND client_photo_id = ?').bind(owner, clientId.toLowerCase()).first<Photo>();
   const existingResponse = (photo: Photo) => {
-    if (photo.sha256 !== hash || photo.source !== source || photo.captured_at_ms !== captured || photo.captured_at_source !== capturedSource) throw new HttpError(409, 'photo_conflict');
+    if (photo.sha256 !== hash || photo.source !== source || photo.captured_at_ms !== capturedMs || photo.captured_at_source !== capturedSource || photo.captured_at_offset_min !== capturedOffset) throw new HttpError(409, 'photo_conflict');
     return photoResponse(photo, 200);
   };
   const existing = await lookup();
@@ -153,8 +159,8 @@ async function upload(request: Request, env: Env, ctx: ExecutionContext): Promis
   const object = await env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: 'image/jpeg' } });
   if (!object) throw new Error('object_not_saved');
   try {
-    const insertPhoto = env.DB.prepare('INSERT INTO photos (photo_id, owner_id, client_photo_id, object_key, sha256, mime_type, byte_size, width, height, source, captured_at_ms, captured_at_source, uploaded_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, owner, clientId.toLowerCase(), key, hash, 'image/jpeg', bytes.length, size.width, size.height, source, captured, capturedSource, uploaded);
+    const insertPhoto = env.DB.prepare('INSERT INTO photos (photo_id, owner_id, client_photo_id, object_key, sha256, mime_type, byte_size, width, height, source, captured_at_ms, captured_at_source, captured_at_offset_min, uploaded_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, owner, clientId.toLowerCase(), key, hash, 'image/jpeg', bytes.length, size.width, size.height, source, capturedMs, capturedSource, capturedOffset, uploaded);
     await env.DB.batch(analysisVersion === null ? [insertPhoto] : [insertPhoto, insertDispatch(env.DB, id, analysisVersion, uploaded)]);
   } catch (error) {
     // 并发上传可能已由另一请求落库；不删除可能仍被引用的对象。
@@ -167,7 +173,7 @@ async function upload(request: Request, env: Env, ctx: ExecutionContext): Promis
     throw error;
   }
   ctx.waitUntil(dispatchSafely(env, id));
-  return photoResponse({ photo_id: id, sha256: hash, source, captured_at_ms: captured, captured_at_source: capturedSource, uploaded_at_ms: uploaded }, 201);
+  return photoResponse({ photo_id: id, sha256: hash, source, captured_at_ms: capturedMs, captured_at_source: capturedSource, captured_at_offset_min: capturedOffset, uploaded_at_ms: uploaded }, 201);
 }
 export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {

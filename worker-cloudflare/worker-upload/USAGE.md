@@ -33,7 +33,7 @@
 | `file` | 是 | 文件，multipart Content-Type 必须是 `image/jpeg`，能被服务端实际解码 |
 | `client_photo_id` | 是 | UUID 字符串；同一次逻辑上传必须稳定，服务端转为小写 |
 | `source` | 是 | `cli` / `apple_app` / `device`；仅描述来源，不是身份 |
-| `captured_at` | 否 | RFC 3339 时间，必须有时区，例如 `2026-11-19T15:30:00+08:00` 或 `2026-11-19T07:30:00Z`；小数最多 3 位 |
+| `captured_at` | 否 | RFC 3339 时间，含时区偏移（如 `2026-11-19T15:30:00+08:00` 或 `2026-11-19T07:30:00Z`）时按该偏移解释；不含时区偏移（如 `2026-11-19T10:00:00`）时默认按东八区北京时间解释。小数最多 3 位 |
 | `captured_at_source` | 否 | `exif` / `apple_photos` / `device` / `manual`；必须与 captured_at 成对 |
 
 限制：

@@ -19,6 +19,8 @@ export interface Photo {
   sha256: string;
   mime_type: string;
   byte_size: number;
+  captured_at_ms: number | null;
+  captured_at_offset_min: number | null;
 }
 
 export interface Analysis extends AnalysisMessage {
