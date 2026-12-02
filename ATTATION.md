@@ -19,3 +19,27 @@
 已实测：去掉此类排版指令后相同内容可正常生成；参考图片与账号授权不是该失败的原因。
 
 如需更换排版或版式，应评估更换模型或新增专门的生成方案，而不是在提示词中与该模型的固定约束对抗。
+
+## 阿里云 VPS 架构（`server-aliyun`）并发 I/O 注意事项
+
+当前 `server-aliyun` 单机托管方案（Node 单进程 + 本地 SQLite WAL + 阿里云 OSS）可稳定支撑个人/种子用户及千级以内 DAU（数十 QPS），但在正式放量或高并发访问前需关注以下 I/O 瓶颈与演进点：
+
+- [ ] **图片/漫画读取改为 OSS 签名 URL 直连（最高优先级）**：当前 `OssR2Adapter.get()` 使用 `ali-oss` 的 `client.get()` 将整张图片先读入 Node 内存 `Buffer` 再通过 VPS 公网出带宽转发给 App。若 VPS 为小固定带宽（如 3M–5M），多人同时加载 1–2MB 漫画图会迅速打满带宽并抬高内存峰值。放量前应改为 VPS 鉴权后签发短期 OSS 签名 URL（或搭配 CDN），由 App 直连 OSS 下载，避免大文件下行经过 VPS。
+- [ ] **高并发上传时避免主线程同步解码阻塞**：`POST /photos` 当前在 Node 主线程调用纯 JS 的 `jpeg-js.decode()` 校验图片（2048px JPEG 单张可能同步耗时 50–200ms），且图片字节需先经 VPS 内存再转传 OSS。若后续出现高并发批量上传，应评估将图片校验迁移到异步线程池（如 `sharp`），或改为 App 获取预签名 URL 直传 OSS。
+- [ ] **SQLite 单机写并发与横向扩展边界**：`node:sqlite` 已启用 `WAL`、`synchronous = NORMAL` 和 `busy_timeout = 5000`，并发读能力极强（数千 QPS），短写事务可稳定支撑每秒数十至上百次写入；但 SQLite 同一时刻仅允许单个写事务且绑定单机磁盘。当持续写入达到数百 TPS 或需要多台 VPS 水平扩容时，需评估迁移至独立关系型数据库（如 RDS PostgreSQL / MySQL）。
+- [ ] **跨境 AI 调用稳定性与容器重启**：`InProcessQueue`（并发上限 2）和 `RemoteAiAdapter` 均为异步非阻塞 I/O，且依赖 SQLite Outbox + Lease 租约在容器重启后自动补投；大陆 VPS 直连 Cloudflare Workers AI 若出现抖动或超时，需通过 `AI_PROXY_URL` 配置稳定代理或评估切换国内模型。
+
+本节仅记录上线前架构演进注意事项，不授权自动修改生产配置、升级云资源套餐或切换数据库。
+
+## 域名 `api.lookme.life` 备案与上线前网络配置
+
+当前主域名 `lookme.life` 已解除 `ServerHold`，子域名 `api.lookme.life` 的 DNS A 记录已在全球生效并指向阿里云中国内地 VPS `123.57.18.145`。`.life` 后缀支持工信部 ICP 备案，但目前该域名**尚未完成 ICP 备案**；只要实际提供服务的 VPS 位于中国内地，无论 DNS 托管在阿里云还是 Cloudflare，均无法绕过 ICP 备案要求。
+
+上线前需按顺序完成以下操作：
+
+- [ ] **完成 ICP 备案或切换免备案地域 VPS（二选一）**：
+  - **方案 A（继续使用大陆 VPS）**：在阿里云控制台为 `lookme.life` 提交工信部 ICP 备案（通常需 1–3 周）；主域名备案通过后，`api.lookme.life` 等所有子域名即可合规使用 `80`/`443` 端口，避免被机房拦截。
+  - **方案 B（免备案快速上线）**：将 `server-aliyun` 迁移至中国香港或海外地域 VPS，并将 `api.lookme.life` 的 A 记录更新为新服务器公网 IP。
+- [ ] **放行安全组与系统防火墙端口**：在阿里云安全组（或轻量应用服务器防火墙）及服务器内部防火墙中放行 `80`（HTTP）和 `443`（HTTPS）入方向端口。
+- [ ] **配置反向代理与 HTTPS 证书**：在 VPS 上使用 Nginx 或 Caddy 将 `api.lookme.life` 反向代理至后端服务端口，并配置 SSL 证书（如 Let's Encrypt 或阿里云免费证书）启用 `https://api.lookme.life`，同时确保证书可自动续期。
+- [ ] **端到端连通性验收与本地清理**：上述配置完成后，实测 `https://api.lookme.life` 外网访问正常；若调试期间修改过本机 `/etc/hosts`，验收前需清理临时映射记录。
