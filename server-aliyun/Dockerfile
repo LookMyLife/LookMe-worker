@@ -8,6 +8,8 @@ RUN npm --prefix server-aliyun install
 
 COPY worker-cloudflare ./worker-cloudflare
 COPY server-aliyun ./server-aliyun
+# Copy .git only into the builder stage so build.mjs bakes HEAD SHA into dist/server.mjs.
+COPY .git ./.git
 
 RUN npm --prefix server-aliyun run build
 

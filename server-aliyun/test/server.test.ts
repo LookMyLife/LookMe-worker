@@ -235,7 +235,13 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
       // 1. /healthz
       const healthRes = await app.fetch(new Request('http://api.local/healthz'));
       expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toMatchObject({ ok: true, storage: 'local', ai_configured: true });
+      expect(await healthRes.json()).toMatchObject({
+        ok: true,
+        version: expect.any(String),
+        git_sha: expect.any(String),
+        storage: 'local',
+        ai_configured: true,
+      });
 
       // 2. POST /photos -> triggers Outbox -> InProcessQueue -> worker-image2txt -> photo_analyses succeeded
       const jpeg = await makeTestJpeg(128, 96);
