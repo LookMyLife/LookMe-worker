@@ -45,6 +45,7 @@ export interface ServerConfig {
     comicGeneratorOwnerIds: string;
     comicFlareEnabled: boolean;
     debugPassword?: string;
+    debugAllowHttpCookie: boolean;
   };
 }
 
@@ -131,6 +132,7 @@ export function loadConfig(): ServerConfig {
       comicGeneratorOwnerIds: process.env.COMIC_GENERATOR_OWNER_IDS ?? '',
       comicFlareEnabled: boolEnv('COMIC_FLARE_ENABLED', true),
       debugPassword: process.env.DEBUG_PASSWORD || undefined,
+      debugAllowHttpCookie: boolEnv('DEBUG_ALLOW_HTTP_COOKIE', false),
     },
   };
 }

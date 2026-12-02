@@ -199,6 +199,7 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
         comicGeneratorOwnerIds: '',
         comicFlareEnabled: true,
         debugPassword: 'test-debug-password',
+        debugAllowHttpCookie: false,
       },
     };
 
@@ -330,6 +331,8 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
         comicAllowAllAuthenticatedUsers: true,
         comicGeneratorOwnerIds: '',
         comicFlareEnabled: true,
+        debugPassword: 'test-debug-password',
+        debugAllowHttpCookie: true,
       },
     };
 
@@ -452,6 +455,24 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
       expect(dailyBody.stories[0].comic?.image_url).toBe(
         `https://lookme.oss-cn-beijing.aliyuncs.com/comics/${comicKey}?Expires=300&Signature=mock`,
       );
+
+      // 3. Verify DEBUG_ALLOW_HTTP_COOKIE=true strips `; Secure` on plain http:// IP login
+      const httpDebugLogin = await app.fetch(
+        new Request('http://123.57.18.145:8787/api/login', {
+          method: 'POST',
+          headers: {
+            Host: '123.57.18.145:8787',
+            Origin: 'http://123.57.18.145:8787',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ password: 'test-debug-password' }),
+        }),
+      );
+      expect(httpDebugLogin.status).toBe(200);
+      const setCookie = httpDebugLogin.headers.get('Set-Cookie') ?? '';
+      expect(setCookie).toContain('lookme_debug=');
+      expect(setCookie).toContain('HttpOnly');
+      expect(setCookie).not.toMatch(/;\s*Secure\b/i);
     } finally {
       await app.close();
     }
