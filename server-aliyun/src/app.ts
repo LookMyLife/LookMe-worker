@@ -211,9 +211,13 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     const url = new URL(request.url);
     if (url.pathname === '/healthz' && request.method === 'GET') {
       const ok = await db.prepare('SELECT 1 AS ok').first<{ ok: number }>();
+      const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.0';
+      const gitSha = typeof __GIT_SHA__ !== 'undefined' ? __GIT_SHA__ : (process.env.BUILD_GIT_SHA ?? 'dev');
       return Response.json(
         {
           ok: ok?.ok === 1,
+          version,
+          git_sha: gitSha,
           storage: config.storageMode,
           signed_urls_enabled: Boolean(signedUrlEnabled && comicsSigner),
           ai_configured: Boolean(env.AI),
