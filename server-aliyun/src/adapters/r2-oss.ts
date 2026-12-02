@@ -10,10 +10,17 @@ export interface OssBucketConfig {
   accessKeyId: string;
   accessKeySecret: string;
   endpoint?: string;
+  /** Optional public HTTPS endpoint/custom domain used when generating client-facing presigned URLs. */
+  publicEndpoint?: string;
   internal?: boolean;
   secure?: boolean;
   /** Optional key prefix, e.g. "photos" or "comics" so both R2 buckets can share one OSS bucket. */
   prefix?: string;
+}
+
+export interface ObjectUrlSigner {
+  signGetUrl(key: string, expiresSeconds?: number): string;
+  signPutUrl(key: string, expiresSeconds?: number, contentType?: string): string;
 }
 
 async function toBuffer(value: unknown): Promise<Buffer> {
@@ -120,8 +127,9 @@ function extractCustomMetadata(headers: Record<string, unknown> | undefined): Re
 /**
  * Aliyun OSS backed implementation of the Cloudflare R2Bucket subset used by LookMe workers.
  */
-export class OssR2Adapter {
+export class OssR2Adapter implements ObjectUrlSigner {
   readonly #client: OSS;
+  readonly #publicClient: OSS;
   readonly #prefix: string;
 
   constructor(config: OssBucketConfig) {
@@ -134,7 +142,32 @@ export class OssR2Adapter {
       internal: config.internal ?? false,
       secure: config.secure ?? true,
     });
+    // Dedicated public HTTPS signer so client-facing presigned URLs never point at *-internal.aliyuncs.com.
+    this.#publicClient = new OSS({
+      region: config.region,
+      bucket: config.bucket,
+      accessKeyId: config.accessKeyId,
+      accessKeySecret: config.accessKeySecret,
+      endpoint: config.publicEndpoint || undefined,
+      internal: false,
+      secure: true,
+    });
     this.#prefix = config.prefix ? config.prefix.replace(/^\/+|\/+$/g, '') : '';
+  }
+
+  signGetUrl(key: string, expiresSeconds = 300): string {
+    return this.#publicClient.signatureUrl(this.#ossKey(key), {
+      expires: expiresSeconds,
+      method: 'GET',
+    });
+  }
+
+  signPutUrl(key: string, expiresSeconds = 300, contentType = 'image/jpeg'): string {
+    return this.#publicClient.signatureUrl(this.#ossKey(key), {
+      expires: expiresSeconds,
+      method: 'PUT',
+      'Content-Type': contentType,
+    });
   }
 
   #ossKey(key: string): string {

@@ -2,10 +2,11 @@ import { join } from 'node:path';
 import { uploadWorker, image2txtWorker, storyWorker, comicWorker, debugWorker } from '#worker-registry';
 import { installRuntimeShims } from './runtime-shim';
 import { SqliteD1Adapter } from './adapters/d1-sqlite';
-import { LocalFsR2Adapter, OssR2Adapter } from './adapters/r2-oss';
+import { LocalFsR2Adapter, OssR2Adapter, type ObjectUrlSigner } from './adapters/r2-oss';
 import { RemoteAiAdapter } from './adapters/ai-remote';
 import { SharpImagesAdapter } from './adapters/images-sharp';
 import { InProcessQueue } from './adapters/queue-local';
+import { handleDirectPhotoUpload } from './direct-upload';
 import type { ServerConfig } from './config';
 
 export interface UnifiedEnv {
@@ -32,6 +33,8 @@ export interface LookMeAppOverrides {
   ai?: Ai;
   photos?: R2Bucket;
   comics?: R2Bucket;
+  photosSigner?: ObjectUrlSigner;
+  comicsSigner?: ObjectUrlSigner;
   images?: ImagesBinding;
   disableCron?: boolean;
 }
@@ -61,30 +64,41 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
 
   let photos: R2Bucket;
   let comics: R2Bucket;
+  let photosSigner: ObjectUrlSigner | undefined = overrides.photosSigner;
+  let comicsSigner: ObjectUrlSigner | undefined = overrides.comicsSigner;
+  const signedUrlEnabled = config.oss?.signedUrlEnabled ?? Boolean(overrides.comicsSigner);
+  const signedUrlTtl = config.oss?.signedUrlTtlSeconds ?? 300;
+
   if (overrides.photos && overrides.comics) {
     photos = overrides.photos;
     comics = overrides.comics;
   } else if (config.storageMode === 'oss' && config.oss) {
-    photos = new OssR2Adapter({
+    const photosOss = new OssR2Adapter({
       region: config.oss.region,
       bucket: config.oss.photosBucket,
       accessKeyId: config.oss.accessKeyId,
       accessKeySecret: config.oss.accessKeySecret,
       endpoint: config.oss.endpoint,
+      publicEndpoint: config.oss.publicEndpoint,
       internal: config.oss.internal,
       secure: config.oss.secure,
       prefix: config.oss.photosPrefix,
-    }).asR2();
-    comics = new OssR2Adapter({
+    });
+    const comicsOss = new OssR2Adapter({
       region: config.oss.region,
       bucket: config.oss.comicsBucket,
       accessKeyId: config.oss.accessKeyId,
       accessKeySecret: config.oss.accessKeySecret,
       endpoint: config.oss.endpoint,
+      publicEndpoint: config.oss.publicEndpoint,
       internal: config.oss.internal,
       secure: config.oss.secure,
       prefix: config.oss.comicsPrefix,
-    }).asR2();
+    });
+    photos = photosOss.asR2();
+    comics = comicsOss.asR2();
+    photosSigner = photosSigner ?? photosOss;
+    comicsSigner = comicsSigner ?? comicsOss;
   } else {
     photos = new LocalFsR2Adapter(join(config.localStorageDir, 'photos')).asR2();
     comics = new LocalFsR2Adapter(join(config.localStorageDir, 'comics')).asR2();
@@ -159,6 +173,40 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     cronTimer.unref?.();
   }
 
+  async function enrichDailyWithSignedUrls(response: Response): Promise<Response> {
+    if (!signedUrlEnabled || !comicsSigner || response.status !== 200) return response;
+    const ct = response.headers.get('Content-Type') ?? '';
+    if (!ct.includes('application/json')) return response;
+    const payload = (await response.json()) as {
+      stories?: Array<{ comic?: { run_id?: string; image_url?: string } | null }>;
+    };
+    const stories = payload.stories;
+    if (!Array.isArray(stories) || stories.length === 0) {
+      return Response.json(payload, { status: response.status, headers: response.headers });
+    }
+    const runIds = stories
+      .map((s) => s.comic?.run_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (runIds.length > 0) {
+      const placeholders = runIds.map(() => '?').join(',');
+      const rows = await db
+        .prepare(`SELECT run_id, result_object_key FROM comic_runs WHERE run_id IN (${placeholders}) AND status = 'succeeded' AND result_object_key IS NOT NULL`)
+        .bind(...runIds)
+        .all<{ run_id: string; result_object_key: string }>();
+      const keyByRun = new Map(rows.results.map((r) => [r.run_id, r.result_object_key]));
+      for (const story of stories) {
+        const runId = story.comic?.run_id;
+        const objectKey = runId ? keyByRun.get(runId) : undefined;
+        if (story.comic && objectKey) {
+          story.comic.image_url = comicsSigner.signGetUrl(objectKey, signedUrlTtl);
+        }
+      }
+    }
+    const headers = new Headers(response.headers);
+    headers.delete('Content-Length');
+    return Response.json(payload, { status: response.status, headers });
+  }
+
   async function fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/healthz' && request.method === 'GET') {
@@ -167,6 +215,7 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
         {
           ok: ok?.ok === 1,
           storage: config.storageMode,
+          signed_urls_enabled: Boolean(signedUrlEnabled && comicsSigner),
           ai_configured: Boolean(env.AI),
           photo_analysis_enabled: env.PHOTO_ANALYSIS_ENABLED,
         },
@@ -177,6 +226,12 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     const hostname = requestHostname(request);
     const ctx = makeCtx();
 
+    // Direct-to-OSS non-blocking two-step upload (/photos/presign & /photos/commit)
+    if (url.pathname === '/photos/presign' || url.pathname === '/photos/commit') {
+      const directRes = await handleDirectPhotoUpload(request, env, photosSigner, signedUrlTtl, runOutboxCron, ctx);
+      if (directRes) return directRes;
+    }
+
     // 1. Subdomain-based routing (matches existing Cloudflare multi-subdomain setup)
     if (config.hosts.debug && hostname === config.hosts.debug) {
       return debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
@@ -185,7 +240,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
       return storyWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
     }
     if (config.hosts.comic && hostname === config.hosts.comic) {
-      return comicWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
+      const res = await (comicWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
+      return url.pathname === '/daily' ? enrichDailyWithSignedUrls(res) : res;
     }
     if (config.hosts.upload && hostname === config.hosts.upload) {
       return uploadWorker.fetch!(request as never, env as never, ctx) as unknown as Promise<Response>;
@@ -197,7 +253,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
       return storyWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
     }
     if (p === '/daily' || p === '/comics' || p.startsWith('/comics/')) {
-      return comicWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
+      const res = await (comicWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
+      return p === '/daily' ? enrichDailyWithSignedUrls(res) : res;
     }
     if (p === '/photos' || p.startsWith('/auth/')) {
       return uploadWorker.fetch!(request as never, env as never, ctx) as unknown as Promise<Response>;

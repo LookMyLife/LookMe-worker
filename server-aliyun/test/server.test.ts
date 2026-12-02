@@ -294,4 +294,156 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
       await app.close();
     }
   });
+
+  it('enriches /daily comics with OSS signed URLs and supports non-blocking direct upload (/photos/presign + /photos/commit)', async () => {
+    const dir = makeTempDir('lookme-direct-');
+    const dbPath = join(dir, 'lookme.db');
+    const storageDir = join(dir, 'storage');
+
+    const config: ServerConfig = {
+      port: 0,
+      host: '127.0.0.1',
+      dbPath,
+      storageMode: 'local',
+      localStorageDir: storageDir,
+      ai: {},
+      hosts: {},
+      flags: {
+        photoAnalysisEnabled: true,
+        outboxBatchSize: 10,
+        outboxLeaseSeconds: 60,
+        outboxRetryBaseSeconds: 60,
+        outboxRetryMaxSeconds: 3600,
+        outboxCronIntervalMs: 0,
+        storyGenerationEnabled: true,
+        comicGenerationEnabled: true,
+        comicAllowAllAuthenticatedUsers: true,
+        comicGeneratorOwnerIds: '',
+        comicFlareEnabled: true,
+      },
+    };
+
+    const mockSigner = {
+      signGetUrl: (key: string, expires = 300) => `https://lookme.oss-cn-beijing.aliyuncs.com/comics/${key}?Expires=${expires}&Signature=mock`,
+      signPutUrl: (key: string, expires = 300) => `https://lookme.oss-cn-beijing.aliyuncs.com/photos/${key}?Expires=${expires}&Signature=mockput`,
+    };
+    const mockAi = {
+      async run(_model: string, _input: unknown, options?: { returnRawResponse?: boolean }) {
+        const payload = { id: 'req-direct-1', choices: [{ finish_reason: 'stop', message: { content: '海边日落。' } }] };
+        return options?.returnRawResponse ? Response.json(payload) : payload;
+      },
+    } as unknown as Ai;
+
+    const app = createLookMeApp(config, {
+      ai: mockAi,
+      photosSigner: mockSigner,
+      comicsSigner: mockSigner,
+      disableCron: true,
+    });
+    try {
+      applyMigrations(app.db);
+      const userId = randomUUID();
+      const tokenId = randomUUID();
+      const rawToken = `lm_${'b'.repeat(64)}`;
+      const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+      const now = Date.now();
+      await app.db.batch([
+        app.db.prepare('INSERT INTO users (user_id, username, status, created_at_ms) VALUES (?, ?, ?, ?)').bind(userId, 'bob', 'active', now),
+        app.db
+          .prepare('INSERT INTO user_tokens (token_id, user_id, token_hash, created_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?)')
+          .bind(tokenId, userId, tokenHash, now, now + 86_400_000),
+      ]);
+
+      // 1. Direct upload: presign -> client PUTs to OSS (simulated via app.env.PHOTOS.put) -> commit (async sharp verify) -> Outbox -> image2txt
+      const jpeg = await makeTestJpeg(100, 80);
+      const sha256 = createHash('sha256').update(jpeg).digest('hex');
+      const clientPhotoId = randomUUID();
+
+      const presignRes = await app.fetch(
+        new Request('http://api.local/photos/presign', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${rawToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_photo_id: clientPhotoId,
+            source: 'apple_app',
+            byte_size: jpeg.byteLength,
+            sha256,
+            captured_at: '2026-12-01T18:00:00+08:00',
+            captured_at_source: 'exif',
+          }),
+        }),
+      );
+      expect(presignRes.status).toBe(200);
+      const presigned = (await presignRes.json()) as { existing: boolean; photo_id: string; object_key: string; upload_url: string };
+      expect(presigned.existing).toBe(false);
+      expect(presigned.upload_url).toContain('https://lookme.oss-cn-beijing.aliyuncs.com/photos/');
+
+      // Simulate client uploading directly to OSS
+      await app.env.PHOTOS.put(presigned.object_key, jpeg, { httpMetadata: { contentType: 'image/jpeg' } });
+
+      const commitRes = await app.fetch(
+        new Request('http://api.local/photos/commit', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${rawToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            photo_id: presigned.photo_id,
+            client_photo_id: clientPhotoId,
+            source: 'apple_app',
+            sha256,
+            captured_at: '2026-12-01T18:00:00+08:00',
+            captured_at_source: 'exif',
+          }),
+        }),
+      );
+      expect(commitRes.status).toBe(201);
+      await app.drainBackground();
+
+      const analysis = await app.db
+        .prepare('SELECT status, result_text FROM photo_analyses WHERE photo_id = ?')
+        .bind(presigned.photo_id)
+        .first<{ status: string; result_text: string }>();
+      expect(analysis).toEqual({ status: 'succeeded', result_text: '海边日落。' });
+
+      // 2. Seed a story + succeeded comic_run and verify GET /daily returns signed image_url
+      const storyRunId = randomUUID();
+      const storyId = randomUUID();
+      const comicRunId = randomUUID();
+      const comicKey = `comics/v1/${userId}/${comicRunId}.png`;
+      await app.db.batch([
+        app.db
+          .prepare(
+            `INSERT INTO story_runs (run_id, owner_id, story_date, timezone, date_basis, story_version, analysis_version, model, input_sha256, input_json, profile_json, status, response_json, created_at_ms, updated_at_ms)
+             VALUES (?, ?, '2026-12-01', 'Asia/Shanghai', 'captured_at', 'v5', 'v3', 'qwen', ?, '{}', '{}', 'succeeded', '{}', ?, ?)`,
+          )
+          .bind(storyRunId, userId, sha256, now, now),
+        app.db
+          .prepare(
+            `INSERT INTO stories (story_id, owner_id, run_id, position, title, summary, image_prompt, panels_json, source_photo_ids_json, created_at_ms)
+             VALUES (?, ?, ?, 0, '海边黄昏', '夕阳西下。', 'sunset prompt', '[1,2,3,4]', ?, ?)`,
+          )
+          .bind(storyId, userId, storyRunId, JSON.stringify([presigned.photo_id]), now),
+        app.db
+          .prepare(
+            `INSERT INTO comic_runs (owner_id, run_id, story_id, model, profile_version, profile_json, request_sha256, input_json, status, result_object_key, result_mime_type, result_byte_size, result_sha256, result_width, result_height, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, 'klein', 'v1', '{}', ?, '{}', 'succeeded', ?, 'image/png', 100, ?, 1024, 1024, ?, ?)`,
+          )
+          .bind(userId, comicRunId, storyId, sha256, comicKey, sha256, now, now),
+      ]);
+
+      const dailyRes = await app.fetch(
+        new Request('http://api.local/daily', { headers: { Authorization: `Bearer ${rawToken}` } }),
+      );
+      expect(dailyRes.status).toBe(200);
+      const dailyBody = (await dailyRes.json()) as {
+        stories: Array<{ comic?: { run_id: string; image_url?: string } | null }>;
+      };
+      expect(dailyBody.stories).toHaveLength(1);
+      expect(dailyBody.stories[0].comic?.run_id).toBe(comicRunId);
+      expect(dailyBody.stories[0].comic?.image_url).toBe(
+        `https://lookme.oss-cn-beijing.aliyuncs.com/comics/${comicKey}?Expires=300&Signature=mock`,
+      );
+    } finally {
+      await app.close();
+    }
+  });
 });
