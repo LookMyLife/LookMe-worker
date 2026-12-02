@@ -9,8 +9,11 @@ export interface ServerConfig {
     accessKeyId: string;
     accessKeySecret: string;
     endpoint?: string;
+    publicEndpoint?: string;
     internal: boolean;
     secure: boolean;
+    signedUrlEnabled: boolean;
+    signedUrlTtlSeconds: number;
     photosBucket: string;
     photosPrefix: string;
     comicsBucket: string;
@@ -83,8 +86,11 @@ export function loadConfig(): ServerConfig {
       accessKeyId,
       accessKeySecret,
       endpoint: process.env.OSS_ENDPOINT || undefined,
+      publicEndpoint: process.env.OSS_PUBLIC_ENDPOINT || undefined,
       internal: boolEnv('OSS_INTERNAL', true),
       secure: boolEnv('OSS_SECURE', true),
+      signedUrlEnabled: boolEnv('OSS_SIGNED_URL_ENABLED', true),
+      signedUrlTtlSeconds: intEnv('OSS_SIGNED_URL_TTL_SECONDS', 300),
       photosBucket,
       photosPrefix: process.env.OSS_PHOTOS_PREFIX ?? (shareSingleBucket ? 'photos' : ''),
       comicsBucket,

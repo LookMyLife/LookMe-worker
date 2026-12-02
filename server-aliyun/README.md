@@ -93,11 +93,17 @@ OSS_BUCKET=your-oss-bucket ./server-aliyun/scripts/sync-r2-to-oss.sh
 
 ---
 
-## 4. 路由模式说明
+## 4. 路由模式与直连 OSS 演进说明
 
-- **单域名模式**（默认，适合只备案一个域名）：`HOST_UPLOAD` 等留空，所有接口直接挂在同一域名下：
-  - `/photos`、`/auth/*` → `worker-upload`
+- **漫画读取 OSS 签名 URL 直连**（默认开启，`OSS_SIGNED_URL_ENABLED=true`）：
+  - App 携带 LookMe Bearer Token 请求 `GET /daily` 时，VPS 校验用户归属后为每条漫画附加短期有效的阿里云 OSS 公网 HTTPS 签名 URL（`comic.image_url`，默认 300 秒过期）；
+  - App 直连 OSS 下载图片，彻底卸载 VPS 带宽与内存峰值，OSS Bucket 保持完全私有读写；签名过期时自动回退 `GET /comics/:id/image`。
+- **高并发照片非阻塞直传 OSS**（新增两步接口，同时保留原有 `POST /photos` 兼容）：
+  1. `POST /photos/presign`：Bearer 鉴权后校验元数据与幂等记录，返回 300 秒有效的 OSS 预签名 `PUT` URL（客户端直传 JPEG 到 OSS，不占 VPS 带宽）；
+  2. `POST /photos/commit`：VPS 通过同地域内网读取对象，在 **`sharp` 原生 C++ 线程池中异步校验/解码 JPEG**（不阻塞 Node 主事件循环，替代同步 `jpeg-js`），校验通过后原子写入 `photos` + `photo_analysis_dispatch` Outbox 并触发自动分析。
+- **单域名 / IP 模式**（默认）：`HOST_UPLOAD` 等留空，所有接口直接挂在同一地址下：
+  - `/photos`、`/photos/presign`、`/photos/commit`、`/auth/*` → 上传与认证
   - `/stories` → `worker-story`
-  - `/comics`、`/comics/:id`、`/comics/:id/image`、`/daily` → `worker-comic`
+  - `/comics`、`/comics/:id`、`/comics/:id/image`、`/daily` → `worker-comic`（`/daily` 自动注入 OSS 签名 `image_url`）
   - `/healthz` → 健康检查
 - **多子域名模式**（兼容原有 Cloudflare 域名拆分）：设置 `HOST_UPLOAD`、`HOST_STORY`、`HOST_COMIC`、`HOST_DEBUG` 后按 `Host` 头分发。
