@@ -6,6 +6,7 @@ import { LocalFsR2Adapter, OssR2Adapter, type ObjectUrlSigner } from './adapters
 import { RemoteAiAdapter } from './adapters/ai-remote';
 import { SharpImagesAdapter } from './adapters/images-sharp';
 import { InProcessQueue } from './adapters/queue-local';
+import { handleDebugMediaRedirect, patchDebugAppScriptForOssDirect } from './debug-oss';
 import { handleDirectPhotoUpload } from './direct-upload';
 import type { ServerConfig } from './config';
 
@@ -207,16 +208,49 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     return Response.json(payload, { status: response.status, headers });
   }
 
-  function adaptDebugResponse(request: Request, response: Response): Response {
-    if (!config.flags.debugAllowHttpCookie) return response;
-    const proto = request.headers.get('x-forwarded-proto')?.split(',', 1)[0]?.trim().toLowerCase()
-      ?? new URL(request.url).protocol.replace(':', '').toLowerCase();
-    if (proto !== 'http') return response;
-    const rawCookie = response.headers.get('Set-Cookie');
-    if (!rawCookie || !/;\s*Secure\b/i.test(rawCookie)) return response;
+  async function handleDebugRequest(request: Request): Promise<Response> {
+    if (signedUrlEnabled && (photosSigner || comicsSigner)) {
+      const redirected = await handleDebugMediaRedirect(
+        request,
+        env.DB,
+        config.flags.debugPassword,
+        photosSigner,
+        comicsSigner,
+        signedUrlTtl,
+      );
+      if (redirected) return redirected;
+    }
+
+    const response = await (debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
     const headers = new Headers(response.headers);
-    headers.set('Set-Cookie', rawCookie.replace(/;\s*Secure\b/gi, ''));
-    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    let mutated = false;
+
+    if (config.flags.debugAllowHttpCookie) {
+      const proto = request.headers.get('x-forwarded-proto')?.split(',', 1)[0]?.trim().toLowerCase()
+        ?? new URL(request.url).protocol.replace(':', '').toLowerCase();
+      const rawCookie = headers.get('Set-Cookie');
+      if (proto === 'http' && rawCookie && /;\s*Secure\b/i.test(rawCookie)) {
+        headers.set('Set-Cookie', rawCookie.replace(/;\s*Secure\b/gi, ''));
+        mutated = true;
+      }
+    }
+
+    if (signedUrlEnabled && (photosSigner || comicsSigner)) {
+      const csp = headers.get('Content-Security-Policy');
+      if (csp && csp.includes("img-src 'self' blob:;")) {
+        headers.set('Content-Security-Policy', csp.replace("img-src 'self' blob:;", "img-src 'self' blob: https:;"));
+        mutated = true;
+      }
+      if (request.method === 'GET' && new URL(request.url).pathname === '/app.js' && response.status === 200) {
+        const script = patchDebugAppScriptForOssDirect(await response.text());
+        headers.delete('Content-Length');
+        return new Response(script, { status: response.status, statusText: response.statusText, headers });
+      }
+    }
+
+    return mutated
+      ? new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+      : response;
   }
 
   async function fetch(request: Request): Promise<Response> {
@@ -258,8 +292,7 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
 
     // 1. Subdomain-based routing (matches existing Cloudflare multi-subdomain setup)
     if (config.hosts.debug && hostname === config.hosts.debug) {
-      const res = await (debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
-      return adaptDebugResponse(request, res);
+      return handleDebugRequest(request);
     }
     if (config.hosts.story && hostname === config.hosts.story) {
       return storyWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
@@ -285,8 +318,7 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
       return uploadWorker.fetch!(request as never, env as never, ctx) as unknown as Promise<Response>;
     }
     if (config.flags.debugPassword && !config.hosts.debug) {
-      const res = await (debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
-      return adaptDebugResponse(request, res);
+      return handleDebugRequest(request);
     }
 
     return Response.json({ error: 'not_found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } });
