@@ -337,7 +337,8 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
     };
 
     const mockSigner = {
-      signGetUrl: (key: string, expires = 300) => `https://lookme.oss-cn-beijing.aliyuncs.com/comics/${key}?Expires=${expires}&Signature=mock`,
+      signGetUrl: (key: string, expires = 300, process?: string) =>
+        `https://lookme.oss-cn-beijing.aliyuncs.com/comics/${key}?Expires=${expires}${process ? `&x-oss-process=${encodeURIComponent(process)}` : ''}&Signature=mock`,
       signPutUrl: (key: string, expires = 300) => `https://lookme.oss-cn-beijing.aliyuncs.com/photos/${key}?Expires=${expires}&Signature=mockput`,
     };
     const mockAi = {
@@ -473,6 +474,38 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
       expect(setCookie).toContain('lookme_debug=');
       expect(setCookie).toContain('HttpOnly');
       expect(setCookie).not.toMatch(/;\s*Secure\b/i);
+
+      // 4. Verify debug /photo/:id (thumb + full) and /comic/:id return 302 to OSS signed URLs
+      const cookiePair = setCookie.split(';', 1)[0];
+      const thumbRes = await app.fetch(
+        new Request(`http://123.57.18.145:8787/photo/${presigned.photo_id}?user=${userId}&variant=thumb`, {
+          headers: { Cookie: cookiePair },
+        }),
+      );
+      expect(thumbRes.status).toBe(302);
+      expect(thumbRes.headers.get('Location')).toContain('x-oss-process=image%2Fresize%2Cw_480%2Fformat%2Cwebp%2Fquality%2Cq_80');
+
+      const fullPhotoRes = await app.fetch(
+        new Request(`http://123.57.18.145:8787/photo/${presigned.photo_id}?user=${userId}`, {
+          headers: { Cookie: cookiePair },
+        }),
+      );
+      expect(fullPhotoRes.status).toBe(302);
+      expect(fullPhotoRes.headers.get('Location')).not.toContain('x-oss-process=');
+
+      const comicRedirectRes = await app.fetch(
+        new Request(`http://123.57.18.145:8787/comic/${comicRunId}?user=${userId}`, {
+          headers: { Cookie: cookiePair },
+        }),
+      );
+      expect(comicRedirectRes.status).toBe(302);
+      expect(comicRedirectRes.headers.get('Location')).toContain(comicKey);
+
+      const appJsRes = await app.fetch(new Request('http://123.57.18.145:8787/app.js'));
+      expect(appJsRes.status).toBe(200);
+      expect(appJsRes.headers.get('Content-Security-Policy')).toContain("img-src 'self' blob: https:;");
+      const appJsBody = await appJsRes.text();
+      expect(appJsBody).toContain("photoPath(photo) + '&variant=thumb'");
     } finally {
       await app.close();
     }

@@ -19,7 +19,7 @@ export interface OssBucketConfig {
 }
 
 export interface ObjectUrlSigner {
-  signGetUrl(key: string, expiresSeconds?: number): string;
+  signGetUrl(key: string, expiresSeconds?: number, process?: string): string;
   signPutUrl(key: string, expiresSeconds?: number, contentType?: string): string;
 }
 
@@ -155,10 +155,11 @@ export class OssR2Adapter implements ObjectUrlSigner {
     this.#prefix = config.prefix ? config.prefix.replace(/^\/+|\/+$/g, '') : '';
   }
 
-  signGetUrl(key: string, expiresSeconds = 300): string {
+  signGetUrl(key: string, expiresSeconds = 300, process?: string): string {
     return this.#publicClient.signatureUrl(this.#ossKey(key), {
       expires: expiresSeconds,
       method: 'GET',
+      ...(process ? { process } : {}),
     });
   }
 
