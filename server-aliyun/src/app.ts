@@ -213,11 +213,19 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
       const ok = await db.prepare('SELECT 1 AS ok').first<{ ok: number }>();
       const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.0';
       const gitSha = typeof __GIT_SHA__ !== 'undefined' ? __GIT_SHA__ : (process.env.BUILD_GIT_SHA ?? 'dev');
+      const gitBranch = typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'dev';
+      const gitMessage = typeof __GIT_MESSAGE__ !== 'undefined' ? __GIT_MESSAGE__ : '';
+      const gitAuthor = typeof __GIT_AUTHOR__ !== 'undefined' ? __GIT_AUTHOR__ : 'dev';
+      const gitCommittedAt = typeof __GIT_COMMITTED_AT__ !== 'undefined' ? __GIT_COMMITTED_AT__ : '';
       return Response.json(
         {
           ok: ok?.ok === 1,
           version,
           git_sha: gitSha,
+          git_branch: gitBranch,
+          git_message: gitMessage,
+          git_author: gitAuthor,
+          git_committed_at: gitCommittedAt,
           storage: config.storageMode,
           signed_urls_enabled: Boolean(signedUrlEnabled && comicsSigner),
           ai_configured: Boolean(env.AI),

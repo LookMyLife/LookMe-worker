@@ -15,3 +15,7 @@ declare module '*/public/app.js' {
 
 declare const __APP_VERSION__: string | undefined;
 declare const __GIT_SHA__: string | undefined;
+declare const __GIT_BRANCH__: string | undefined;
+declare const __GIT_MESSAGE__: string | undefined;
+declare const __GIT_AUTHOR__: string | undefined;
+declare const __GIT_COMMITTED_AT__: string | undefined;

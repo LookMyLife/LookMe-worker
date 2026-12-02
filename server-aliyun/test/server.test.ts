@@ -239,6 +239,10 @@ describe('Unified LookMeApp end-to-end (SQLite + LocalR2 + InProcessQueue + Mock
         ok: true,
         version: expect.any(String),
         git_sha: expect.any(String),
+        git_branch: expect.any(String),
+        git_message: expect.any(String),
+        git_author: expect.any(String),
+        git_committed_at: expect.any(String),
         storage: 'local',
         ai_configured: true,
       });
