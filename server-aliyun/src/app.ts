@@ -207,6 +207,18 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     return Response.json(payload, { status: response.status, headers });
   }
 
+  function adaptDebugResponse(request: Request, response: Response): Response {
+    if (!config.flags.debugAllowHttpCookie) return response;
+    const proto = request.headers.get('x-forwarded-proto')?.split(',', 1)[0]?.trim().toLowerCase()
+      ?? new URL(request.url).protocol.replace(':', '').toLowerCase();
+    if (proto !== 'http') return response;
+    const rawCookie = response.headers.get('Set-Cookie');
+    if (!rawCookie || !/;\s*Secure\b/i.test(rawCookie)) return response;
+    const headers = new Headers(response.headers);
+    headers.set('Set-Cookie', rawCookie.replace(/;\s*Secure\b/gi, ''));
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+
   async function fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/healthz' && request.method === 'GET') {
@@ -246,7 +258,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
 
     // 1. Subdomain-based routing (matches existing Cloudflare multi-subdomain setup)
     if (config.hosts.debug && hostname === config.hosts.debug) {
-      return debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
+      const res = await (debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
+      return adaptDebugResponse(request, res);
     }
     if (config.hosts.story && hostname === config.hosts.story) {
       return storyWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
@@ -272,7 +285,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
       return uploadWorker.fetch!(request as never, env as never, ctx) as unknown as Promise<Response>;
     }
     if (config.flags.debugPassword && !config.hosts.debug) {
-      return debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
+      const res = await (debugWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
+      return adaptDebugResponse(request, res);
     }
 
     return Response.json({ error: 'not_found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } });
