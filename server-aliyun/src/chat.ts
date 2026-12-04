@@ -315,7 +315,15 @@ export async function handleChatRequest(
       }
 
       const content = typeof body.content === 'string' ? body.content.trim() : '';
-      if (!content || content.length > MAX_CONTENT_CHARS) throw new ChatHttpError(400, 'invalid_content');
+      const audioBase64 = typeof body.audio_base64 === 'string' ? body.audio_base64.trim() : '';
+      const audioFormat = typeof body.audio_format === 'string' && body.audio_format.trim() ? body.audio_format.trim().toLowerCase() : 'wav';
+      if (!audioBase64 && (!content || content.length > MAX_CONTENT_CHARS)) {
+        throw new ChatHttpError(400, 'invalid_content');
+      }
+      if (audioBase64 && audioBase64.length > 4 * 1024 * 1024) {
+        throw new ChatHttpError(413, 'audio_too_large');
+      }
+      const persistedUserContent = content || '🎤 语音消息';
 
       const source = typeof body.source === 'string' ? body.source.trim() : 'ios_app';
       if (!VALID_SOURCES.has(source)) throw new ChatHttpError(400, 'invalid_source');
@@ -363,7 +371,7 @@ export async function handleChatRequest(
           .first<SessionRow>();
         if (!session) {
           const newSessionId = randomUUID();
-          const title = makeTitleFromContent(content);
+          const title = makeTitleFromContent(persistedUserContent);
           await db
             .prepare(
               `INSERT INTO chat_sessions (session_id, owner_id, title, is_active, created_at_ms, updated_at_ms, deleted_at_ms)
@@ -401,10 +409,29 @@ export async function handleChatRequest(
       const endpoint = `${baseUrl}/chat/completions`;
       const doFetch = chatConfig.fetchImpl ?? fetch;
 
+      const userMessagePayload = audioBase64
+        ? {
+            role: 'user',
+            content: [
+              {
+                type: 'input_audio',
+                input_audio: {
+                  data: audioBase64.startsWith('data:') ? audioBase64 : `data:audio/${audioFormat};base64,${audioBase64}`,
+                  format: audioFormat,
+                },
+              },
+              {
+                type: 'text',
+                text: content || '请直接回答用户在这段语音中说的内容，用自然、简洁的中文回答。',
+              },
+            ],
+          }
+        : { role: 'user', content: persistedUserContent };
+
       const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
         ...(historyRows.results ?? []).map((m) => ({ role: m.role, content: m.content })),
-        { role: 'user', content },
+        userMessagePayload,
       ];
 
       if (wantStream) {
@@ -470,7 +497,7 @@ export async function handleChatRequest(
               if (!finalText) {
                 sendEvent({ type: 'error', error: 'empty_ai_response' });
               } else {
-                const saved = await persistTurn(db, activeSession, owner, content, finalText, source, rawDeviceId, model, now);
+                const saved = await persistTurn(db, activeSession, owner, persistedUserContent, finalText, source, rawDeviceId, model, now);
                 sendEvent({ type: 'done', ...saved });
               }
             } catch (err) {
@@ -509,7 +536,7 @@ export async function handleChatRequest(
       const choices = parsed.choices as Array<{ message?: { content?: string } }> | undefined;
       const replyText = choices?.[0]?.message?.content?.trim() ?? '';
       if (!replyText) throw new ChatHttpError(502, 'empty_ai_response');
-      const saved = await persistTurn(db, session, owner, content, replyText, source, rawDeviceId, model, now);
+      const saved = await persistTurn(db, session, owner, persistedUserContent, replyText, source, rawDeviceId, model, now);
       return json(saved, 201);
     }
 
