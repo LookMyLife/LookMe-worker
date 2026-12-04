@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { uploadWorker, image2txtWorker, storyWorker, comicWorker, debugWorker } from '#worker-registry';
+import { uploadWorker, image2txtWorker, storyWorker, comicWorker, debugWorker, chatWorker } from '#worker-registry';
 import { installRuntimeShims } from './runtime-shim';
 import { SqliteD1Adapter } from './adapters/d1-sqlite';
 import { LocalFsR2Adapter, OssR2Adapter, type ObjectUrlSigner } from './adapters/r2-oss';
@@ -27,6 +27,8 @@ export interface UnifiedEnv {
   COMIC_ALLOW_ALL_AUTHENTICATED_USERS: boolean;
   COMIC_GENERATOR_OWNER_IDS: string;
   COMIC_FLARE_ENABLED: boolean;
+  CHAT_ENABLED: boolean;
+  CHAT_MODEL: string;
   DEBUG_PASSWORD?: string;
 }
 
@@ -132,6 +134,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     COMIC_ALLOW_ALL_AUTHENTICATED_USERS: config.flags.comicAllowAllAuthenticatedUsers,
     COMIC_GENERATOR_OWNER_IDS: config.flags.comicGeneratorOwnerIds,
     COMIC_FLARE_ENABLED: config.flags.comicFlareEnabled,
+    CHAT_ENABLED: Boolean(ai),
+    CHAT_MODEL: process.env.CHAT_MODEL?.trim() || '@cf/qwen/qwen3.8-27b',
     DEBUG_PASSWORD: config.flags.debugPassword,
   };
 
@@ -314,7 +318,10 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
       const res = await (comicWorker.fetch!(request as never, env as never) as unknown as Promise<Response>);
       return p === '/daily' ? enrichDailyWithSignedUrls(res) : res;
     }
-    if (p === '/photos' || p.startsWith('/auth/')) {
+    if (p.startsWith('/chat/')) {
+      return chatWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
+    }
+    if (p === '/photos' || p.startsWith('/auth/') || p === '/devices' || p.startsWith('/devices/')) {
       return uploadWorker.fetch!(request as never, env as never, ctx) as unknown as Promise<Response>;
     }
     if (config.flags.debugPassword && !config.hosts.debug) {
