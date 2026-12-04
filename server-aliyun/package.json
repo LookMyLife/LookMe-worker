@@ -14,6 +14,9 @@
     "start": "node dist/server.mjs",
     "migrate": "node scripts/migrate.mjs",
     "import-d1": "node scripts/import-d1.mjs",
+    "users": "node scripts/users.mjs",
+    "backfill": "node scripts/backfill.mjs",
+    "ops": "node scripts/ops.mjs",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "test": "vitest run"
   },

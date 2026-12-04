@@ -107,3 +107,49 @@ OSS_BUCKET=your-oss-bucket ./server-aliyun/scripts/sync-r2-to-oss.sh
   - `/comics`、`/comics/:id`、`/comics/:id/image`、`/daily` → `worker-comic`（`/daily` 自动注入 OSS 签名 `image_url`）
   - `/healthz` → 健康检查
 - **多子域名模式**（兼容原有 Cloudflare 域名拆分）：设置 `HOST_UPLOAD`、`HOST_STORY`、`HOST_COMIC`、`HOST_DEBUG` 后按 `Host` 头分发。
+
+---
+
+## 5. 阿里云 VPS 运维与管理脚本
+
+以下脚本直接操作 VPS 本地 SQLite（不依赖 Wrangler/Cloudflare D1），既可在宿主机（Node >= 22.13）直接执行，也可在容器内通过 `docker compose exec lookme-api node scripts/...` 执行：
+
+### 5.1 用户、密码与 Token 管理（替代 `worker-upload` 的 `npm run users`）
+
+```bash
+# 查看用户列表
+npm --prefix server-aliyun run users -- list-users --db server-aliyun/data/lookme.db
+
+# 创建用户 & 设置密码（密码文件须在仓库外且权限 0600，12-128 字符）
+npm --prefix server-aliyun run users -- create-user --username alice --db server-aliyun/data/lookme.db
+npm --prefix server-aliyun run users -- set-password --user alice --password-file /tmp/alice.pass --db server-aliyun/data/lookme.db
+
+# 签发 / 查看 / 撤销管理员 Token
+npm --prefix server-aliyun run users -- issue-token --user alice --out /tmp/alice.token --days 90 --db server-aliyun/data/lookme.db
+npm --prefix server-aliyun run users -- list-tokens --user alice --db server-aliyun/data/lookme.db
+npm --prefix server-aliyun run users -- revoke-token --token-id <TOKEN_ID> --db server-aliyun/data/lookme.db
+```
+
+### 5.2 历史照片补跑分析（替代 `pipeline.mjs backfill`）
+
+```bash
+# 先只读预览符合条件的照片数
+npm --prefix server-aliyun run backfill -- --owner alice --version v3 --max-photos 20 --db server-aliyun/data/lookme.db
+
+# 确认触发真实模型推理费用后再加 --confirm-model-calls 写入 Outbox
+npm --prefix server-aliyun run backfill -- --owner alice --version v3 --max-photos 20 --db server-aliyun/data/lookme.db --confirm-model-calls
+```
+
+### 5.3 数据库状态巡检（只读）
+
+```bash
+npm --prefix server-aliyun run ops -- status --db server-aliyun/data/lookme.db
+# 或在容器内直接执行（自动读取 /data/lookme.db）：
+docker compose exec lookme-api node scripts/ops.mjs status
+```
+
+### 5.4 手动触发故事与漫画生成（复用原有 `story` / `comic` CLI）
+
+`worker-story` 与 `worker-comic` 的 CLI 本质为纯 HTTP 客户端，但要求 `--base-url` 为 HTTPS 或本地回环地址：
+- **备案前**：在本机通过 SSH 隧道转发 `ssh -N -L 8787:127.0.0.1:8787 root@<VPS公网IP>`，然后传入 `--base-url http://127.0.0.1:8787` 即可直接复用原命令；
+- **备案后**：直接传入 `--base-url https://你的备案域名`。

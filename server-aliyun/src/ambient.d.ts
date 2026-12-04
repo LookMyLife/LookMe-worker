@@ -13,6 +13,10 @@ declare module '*/public/app.js' {
   export default content;
 }
 
+declare module '../scripts/*.mjs' {
+  export function main(args: string[]): void;
+}
+
 declare const __APP_VERSION__: string | undefined;
 declare const __GIT_SHA__: string | undefined;
 declare const __GIT_BRANCH__: string | undefined;

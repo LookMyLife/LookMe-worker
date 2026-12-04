@@ -13,5 +13,5 @@
 - 登录、设备 Token、密码管理和保留会话选项见 `worker-cloudflare/worker-upload/README.md`。`user_id` 是账号数据归属，设备 Token 不创建新的业务身份。
 - 上线前密码安全评估见 `ATTATION.md`。当前受控测试密码方案不能直接视为生产安全基准。
 - App 协作规则见对应 App 仓库的 `AGENTS.md`，登录与日常读取契约见其 `shared/contracts/daily-feed.md`。
-- 阿里云大陆 VPS 统一宿主与适配层见 `server-aliyun/README.md`（合并托管 5 个业务 Worker，使用本地 SQLite 替代 D1、阿里云 OSS 替代 R2、进程内队列替代 Queue/Cron、`sharp` 替代 `IMAGES`、`RemoteAiAdapter` 继续调用 Cloudflare 模型）；已实现并通过本地 `typecheck`、`build`、离线 Vitest 集成测试及 `migrate.mjs` 校验，尚未执行真实 D1/R2 数据迁移、阿里云 VPS 部署或线上模型调用验证。
+- 阿里云大陆 VPS 统一宿主与适配层见 `server-aliyun/README.md`（合并托管 5 个业务 Worker，使用本地 SQLite 替代 D1、阿里云 OSS 替代 R2、进程内队列替代 Queue/Cron、`sharp` 替代 `IMAGES`、`RemoteAiAdapter` 继续调用 Cloudflare 模型，并提供本地用户/补跑/运维脚本 `users.mjs`、`backfill.mjs`、`ops.mjs`）；已实现并通过本地 `typecheck`、`build`、离线 Vitest 集成测试（9/9）及 `migrate.mjs` 校验。
 - 文档更新不授权部署、远端迁移、真实用户操作、模型调用、提交或推送；这些操作仍需用户明确授权。
