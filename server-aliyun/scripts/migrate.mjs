@@ -1,10 +1,12 @@
-import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const migrationsDir = resolve(root, '../worker-cloudflare/worker-upload/migrations');
+const containerMigrationsDir = resolve(root, 'worker-cloudflare/worker-upload/migrations');
+const repoMigrationsDir = resolve(root, '../worker-cloudflare/worker-upload/migrations');
+const migrationsDir = existsSync(containerMigrationsDir) ? containerMigrationsDir : repoMigrationsDir;
 const dbPath = resolve(process.argv[2] ?? process.env.SQLITE_DB_PATH ?? '/data/lookme.db');
 
 mkdirSync(dirname(dbPath), { recursive: true });
