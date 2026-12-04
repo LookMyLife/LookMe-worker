@@ -44,6 +44,9 @@ async function writeWebResponse(res: ServerResponse, response: Response): Promis
     res.end();
     return;
   }
+  if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    res.flushHeaders();
+  }
   const nodeStream = Readable.fromWeb(response.body as never);
   await new Promise<void>((resolve, reject) => {
     nodeStream.on('error', reject);

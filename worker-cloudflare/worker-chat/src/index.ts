@@ -402,7 +402,6 @@ async function postMessage(request: Request, owner: string, env: Env): Promise<R
   const aiPayload: Record<string, unknown> = {
     messages: aiMessages,
     max_tokens: 1024,
-    chat_template_kwargs: { enable_thinking: false },
   };
 
   if (wantStream) {
@@ -424,15 +423,30 @@ async function postMessage(request: Request, owner: string, env: Env): Promise<R
 
     const sseBody = new ReadableStream<Uint8Array>({
       async start(controller) {
+        let closed = false;
+        const safeClose = () => {
+          if (!closed) {
+            closed = true;
+            controller.close();
+          }
+        };
         const sendEvent = (obj: unknown) => {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+          if (!closed) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+          }
         };
         let fullText = '';
         try {
           if (upstream instanceof Response && upstream.body) {
             if (!upstream.ok) {
+              const errBody = (await upstream.text().catch(() => '')).slice(0, 300);
+              console.error(JSON.stringify({
+                event: 'chat_ai_upstream_error',
+                model,
+                status: upstream.status,
+                body: errBody,
+              }));
               sendEvent({ type: 'error', error: `ai_http_${upstream.status}` });
-              controller.close();
               return;
             }
             const ct = upstream.headers.get('content-type') ?? '';
@@ -477,7 +491,7 @@ async function postMessage(request: Request, owner: string, env: Env): Promise<R
           console.error(JSON.stringify({ event: 'chat_stream_runtime_error', model, error: String(err) }));
           sendEvent({ type: 'error', error: 'ai_stream_failed' });
         } finally {
-          controller.close();
+          safeClose();
         }
       },
     });
