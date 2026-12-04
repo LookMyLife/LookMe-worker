@@ -14,6 +14,3 @@ export declare const comicWorker: {
 export declare const debugWorker: {
   fetch(request: Request, env: unknown): Promise<Response>;
 };
-export declare const chatWorker: {
-  fetch(request: Request, env: unknown): Promise<Response>;
-};

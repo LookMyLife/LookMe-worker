@@ -1,11 +1,12 @@
 import { join } from 'node:path';
-import { uploadWorker, image2txtWorker, storyWorker, comicWorker, debugWorker, chatWorker } from '#worker-registry';
+import { uploadWorker, image2txtWorker, storyWorker, comicWorker, debugWorker } from '#worker-registry';
 import { installRuntimeShims } from './runtime-shim';
 import { SqliteD1Adapter } from './adapters/d1-sqlite';
 import { LocalFsR2Adapter, OssR2Adapter, type ObjectUrlSigner } from './adapters/r2-oss';
 import { RemoteAiAdapter } from './adapters/ai-remote';
 import { SharpImagesAdapter } from './adapters/images-sharp';
 import { InProcessQueue } from './adapters/queue-local';
+import { handleChatRequest, DEFAULT_DASHSCOPE_BASE_URL, DEFAULT_DASHSCOPE_CHAT_MODEL, type DashScopeChatConfig } from './chat';
 import { handleDebugMediaRedirect, patchDebugAppScriptForOssDirect } from './debug-oss';
 import { handleDirectPhotoUpload } from './direct-upload';
 import type { ServerConfig } from './config';
@@ -27,13 +28,12 @@ export interface UnifiedEnv {
   COMIC_ALLOW_ALL_AUTHENTICATED_USERS: boolean;
   COMIC_GENERATOR_OWNER_IDS: string;
   COMIC_FLARE_ENABLED: boolean;
-  CHAT_ENABLED: boolean;
-  CHAT_MODEL: string;
   DEBUG_PASSWORD?: string;
 }
 
 export interface LookMeAppOverrides {
   ai?: Ai;
+  chat?: DashScopeChatConfig;
   photos?: R2Bucket;
   comics?: R2Bucket;
   photosSigner?: ObjectUrlSigner;
@@ -134,9 +134,13 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     COMIC_ALLOW_ALL_AUTHENTICATED_USERS: config.flags.comicAllowAllAuthenticatedUsers,
     COMIC_GENERATOR_OWNER_IDS: config.flags.comicGeneratorOwnerIds,
     COMIC_FLARE_ENABLED: config.flags.comicFlareEnabled,
-    CHAT_ENABLED: Boolean(ai),
-    CHAT_MODEL: process.env.CHAT_MODEL?.trim() || '@cf/qwen/qwen3-30b-a3b-fp8',
     DEBUG_PASSWORD: config.flags.debugPassword,
+  };
+
+  const chatConfig: DashScopeChatConfig = overrides.chat ?? {
+    apiKey: process.env.DASHSCOPE_API_KEY?.trim(),
+    baseUrl: process.env.DASHSCOPE_BASE_URL?.trim() || DEFAULT_DASHSCOPE_BASE_URL,
+    model: process.env.CHAT_MODEL?.trim() || DEFAULT_DASHSCOPE_CHAT_MODEL,
   };
 
   queue.setConsumer(async (batch) => {
@@ -279,6 +283,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
           storage: config.storageMode,
           signed_urls_enabled: Boolean(signedUrlEnabled && comicsSigner),
           ai_configured: Boolean(env.AI),
+          chat_configured: Boolean(chatConfig.apiKey),
+          chat_model: chatConfig.model,
           photo_analysis_enabled: env.PHOTO_ANALYSIS_ENABLED,
         },
         { headers: { 'Cache-Control': 'no-store' } },
@@ -319,7 +325,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
       return p === '/daily' ? enrichDailyWithSignedUrls(res) : res;
     }
     if (p.startsWith('/chat/')) {
-      return chatWorker.fetch!(request as never, env as never) as unknown as Promise<Response>;
+      const chatRes = await handleChatRequest(request, env.DB, chatConfig);
+      if (chatRes) return chatRes;
     }
     if (p === '/photos' || p.startsWith('/auth/') || p === '/devices' || p.startsWith('/devices/')) {
       return uploadWorker.fetch!(request as never, env as never, ctx) as unknown as Promise<Response>;
