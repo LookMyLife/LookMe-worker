@@ -34,7 +34,7 @@ class HttpError extends Error {
   }
 }
 
-const DEFAULT_MODEL = '@cf/qwen/qwen3.8-27b';
+const DEFAULT_MODEL = '@cf/qwen/qwen3-30b-a3b-fp8';
 const MAX_CONTENT_CHARS = 4000;
 const MAX_HISTORY_MESSAGES = 20;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -99,17 +99,38 @@ function makeTitleFromContent(content: string): string {
   return cleaned.length > 24 ? `${cleaned.slice(0, 24)}…` : cleaned || '新对话';
 }
 
-function extractAiText(result: unknown): string {
-  if (typeof result === 'string') return result.trim();
-  if (result && typeof result === 'object') {
-    const record = result as Record<string, unknown>;
-    if (typeof record.response === 'string') return record.response.trim();
-    const choices = record.choices;
+function extractAiText(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim();
+  if (!raw || typeof raw !== 'object') return '';
+  let record = raw as Record<string, unknown>;
+  // Unwrap Cloudflare REST API envelope: { success: true, result: { ... } }
+  if ('result' in record && record.result && typeof record.result === 'object') {
+    record = record.result as Record<string, unknown>;
+  }
+  if (typeof record.response === 'string') return record.response.trim();
+  const choices = record.choices;
+  if (Array.isArray(choices) && choices.length > 0) {
+    const first = choices[0] as Record<string, unknown>;
+    const msg = first?.message as Record<string, unknown> | undefined;
+    if (typeof msg?.content === 'string') return msg.content.trim();
+    const delta = first?.delta as Record<string, unknown> | undefined;
+    if (typeof delta?.content === 'string') return delta.content;
+  }
+  return '';
+}
+
+function extractStreamDelta(dataStr: string): string {
+  try {
+    const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+    if (typeof parsed.response === 'string') return parsed.response;
+    const choices = parsed.choices;
     if (Array.isArray(choices) && choices.length > 0) {
       const first = choices[0] as Record<string, unknown>;
-      const msg = first?.message as Record<string, unknown> | undefined;
-      if (typeof msg?.content === 'string') return msg.content.trim();
+      const delta = first?.delta as Record<string, unknown> | undefined;
+      if (typeof delta?.content === 'string') return delta.content;
     }
+  } catch {
+    // ignore malformed keepalive lines
   }
   return '';
 }
@@ -211,6 +232,65 @@ async function getSessionMessages(sessionId: string, owner: string, env: Env): P
   );
 }
 
+async function persistTurn(
+  env: Env,
+  session: SessionRow,
+  owner: string,
+  content: string,
+  replyText: string,
+  source: string,
+  rawDeviceId: string | null,
+  model: string,
+  now: number,
+) {
+  const userMsgId = crypto.randomUUID();
+  const assistantMsgId = crypto.randomUUID();
+  const userCreatedMs = now;
+  const assistantCreatedMs = Math.max(Date.now(), now + 1);
+  const nextTitle = session.title === '新对话' ? makeTitleFromContent(content) : session.title;
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO chat_messages (message_id, session_id, owner_id, role, content, source, device_id, model, created_at_ms)
+       VALUES (?, ?, ?, 'user', ?, ?, ?, NULL, ?)`,
+    ).bind(userMsgId, session.session_id, owner, content, source, rawDeviceId, userCreatedMs),
+    env.DB.prepare(
+      `INSERT INTO chat_messages (message_id, session_id, owner_id, role, content, source, device_id, model, created_at_ms)
+       VALUES (?, ?, ?, 'assistant', ?, ?, ?, ?, ?)`,
+    ).bind(assistantMsgId, session.session_id, owner, replyText, source, rawDeviceId, model, assistantCreatedMs),
+    env.DB.prepare(
+      `UPDATE chat_sessions SET title = ?, updated_at_ms = ? WHERE session_id = ?`,
+    ).bind(nextTitle, assistantCreatedMs, session.session_id),
+  ]);
+
+  return {
+    session_id: session.session_id,
+    session_title: nextTitle,
+    user_message: formatMessage({
+      message_id: userMsgId,
+      session_id: session.session_id,
+      owner_id: owner,
+      role: 'user',
+      content,
+      source,
+      device_id: rawDeviceId,
+      model: null,
+      created_at_ms: userCreatedMs,
+    }),
+    assistant_message: formatMessage({
+      message_id: assistantMsgId,
+      session_id: session.session_id,
+      owner_id: owner,
+      role: 'assistant',
+      content: replyText,
+      source,
+      device_id: rawDeviceId,
+      model,
+      created_at_ms: assistantCreatedMs,
+    }),
+  };
+}
+
 async function postMessage(request: Request, owner: string, env: Env): Promise<Response> {
   const enabled = env.CHAT_ENABLED === true || env.CHAT_ENABLED === 'true';
   if (!enabled || !env.AI) {
@@ -243,6 +323,11 @@ async function postMessage(request: Request, owner: string, env: Env): Promise<R
   if (rawSessionId !== null && !UUID.test(rawSessionId)) {
     throw new HttpError(400, 'invalid_session_id');
   }
+
+  const wantStream =
+    body.stream === true ||
+    new URL(request.url).searchParams.get('stream') === '1' ||
+    (request.headers.get('Accept') ?? '').includes('text/event-stream');
 
   const now = Date.now();
   let session: SessionRow | null = null;
@@ -314,69 +399,116 @@ async function postMessage(request: Request, owner: string, env: Env): Promise<R
     { role: 'user', content },
   ];
 
+  const aiPayload: Record<string, unknown> = {
+    messages: aiMessages,
+    max_tokens: 1024,
+    chat_template_kwargs: { enable_thinking: false },
+  };
+
+  if (wantStream) {
+    let upstream: unknown;
+    try {
+      upstream = await (env.AI.run as (m: string, i: unknown, o?: unknown) => Promise<unknown>)(
+        model,
+        { ...aiPayload, stream: true },
+        { returnRawResponse: true },
+      );
+    } catch (err) {
+      console.error(JSON.stringify({ event: 'chat_ai_stream_error', model, error: String(err) }));
+      throw new HttpError(502, 'ai_provider_error');
+    }
+
+    const activeSession = session;
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    const sseBody = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const sendEvent = (obj: unknown) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+        };
+        let fullText = '';
+        try {
+          if (upstream instanceof Response && upstream.body) {
+            if (!upstream.ok) {
+              sendEvent({ type: 'error', error: `ai_http_${upstream.status}` });
+              controller.close();
+              return;
+            }
+            const ct = upstream.headers.get('content-type') ?? '';
+            if (ct.includes('application/json')) {
+              const parsed = await upstream.json();
+              fullText = extractAiText(parsed);
+              if (fullText) sendEvent({ type: 'delta', delta: fullText });
+            } else {
+              const reader = upstream.body.getReader();
+              let buf = '';
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buf += decoder.decode(value, { stream: true });
+                const lines = buf.split(/\r?\n/);
+                buf = lines.pop() ?? '';
+                for (const line of lines) {
+                  if (!line.startsWith('data:')) continue;
+                  const dataStr = line.slice(5).trim();
+                  if (!dataStr || dataStr === '[DONE]') continue;
+                  const delta = extractStreamDelta(dataStr);
+                  if (delta) {
+                    fullText += delta;
+                    sendEvent({ type: 'delta', delta });
+                  }
+                }
+              }
+            }
+          } else {
+            fullText = extractAiText(upstream);
+            if (fullText) sendEvent({ type: 'delta', delta: fullText });
+          }
+
+          const finalText = fullText.trim();
+          if (!finalText) {
+            sendEvent({ type: 'error', error: 'empty_ai_response' });
+          } else {
+            const saved = await persistTurn(env, activeSession, owner, content, finalText, source, rawDeviceId, model, now);
+            sendEvent({ type: 'done', ...saved });
+          }
+        } catch (err) {
+          console.error(JSON.stringify({ event: 'chat_stream_runtime_error', model, error: String(err) }));
+          sendEvent({ type: 'error', error: 'ai_stream_failed' });
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(sseBody, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'private, no-store, no-transform',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
   let replyText = '';
   try {
-    const result = await env.AI.run(model as keyof AiModels, {
-      messages: aiMessages,
-      max_tokens: 1024,
-    } as Record<string, unknown>);
+    const result = await (env.AI.run as (m: string, i: unknown, o?: unknown) => Promise<unknown>)(
+      model,
+      { ...aiPayload, stream: false },
+    );
     replyText = extractAiText(result);
-  } catch {
+  } catch (err) {
+    console.error(JSON.stringify({ event: 'chat_ai_error', model, error: String(err) }));
     throw new HttpError(502, 'ai_provider_error');
   }
   if (!replyText) {
     throw new HttpError(502, 'empty_ai_response');
   }
 
-  const userMsgId = crypto.randomUUID();
-  const assistantMsgId = crypto.randomUUID();
-  const userCreatedMs = now;
-  const assistantCreatedMs = Math.max(Date.now(), now + 1);
-  const nextTitle = session.title === '新对话' ? makeTitleFromContent(content) : session.title;
-
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO chat_messages (message_id, session_id, owner_id, role, content, source, device_id, model, created_at_ms)
-       VALUES (?, ?, ?, 'user', ?, ?, ?, NULL, ?)`,
-    ).bind(userMsgId, session.session_id, owner, content, source, rawDeviceId, userCreatedMs),
-    env.DB.prepare(
-      `INSERT INTO chat_messages (message_id, session_id, owner_id, role, content, source, device_id, model, created_at_ms)
-       VALUES (?, ?, ?, 'assistant', ?, ?, ?, ?, ?)`,
-    ).bind(assistantMsgId, session.session_id, owner, replyText, source, rawDeviceId, model, assistantCreatedMs),
-    env.DB.prepare(
-      `UPDATE chat_sessions SET title = ?, updated_at_ms = ? WHERE session_id = ?`,
-    ).bind(nextTitle, assistantCreatedMs, session.session_id),
-  ]);
-
-  return json(
-    {
-      session_id: session.session_id,
-      session_title: nextTitle,
-      user_message: formatMessage({
-        message_id: userMsgId,
-        session_id: session.session_id,
-        owner_id: owner,
-        role: 'user',
-        content,
-        source,
-        device_id: rawDeviceId,
-        model: null,
-        created_at_ms: userCreatedMs,
-      }),
-      assistant_message: formatMessage({
-        message_id: assistantMsgId,
-        session_id: session.session_id,
-        owner_id: owner,
-        role: 'assistant',
-        content: replyText,
-        source,
-        device_id: rawDeviceId,
-        model,
-        created_at_ms: assistantCreatedMs,
-      }),
-    },
-    201,
-  );
+  const saved = await persistTurn(env, session, owner, content, replyText, source, rawDeviceId, model, now);
+  return json(saved, 201);
 }
 
 export default {

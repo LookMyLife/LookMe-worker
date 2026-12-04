@@ -135,7 +135,7 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     COMIC_GENERATOR_OWNER_IDS: config.flags.comicGeneratorOwnerIds,
     COMIC_FLARE_ENABLED: config.flags.comicFlareEnabled,
     CHAT_ENABLED: Boolean(ai),
-    CHAT_MODEL: process.env.CHAT_MODEL?.trim() || '@cf/qwen/qwen3.8-27b',
+    CHAT_MODEL: process.env.CHAT_MODEL?.trim() || '@cf/qwen/qwen3-30b-a3b-fp8',
     DEBUG_PASSWORD: config.flags.debugPassword,
   };
 

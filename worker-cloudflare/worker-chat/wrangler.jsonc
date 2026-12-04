@@ -19,7 +19,7 @@
       }],
       "vars": {
         "CHAT_ENABLED": true,
-        "CHAT_MODEL": "@cf/qwen/qwen3.8-27b"
+        "CHAT_MODEL": "@cf/qwen/qwen3-30b-a3b-fp8"
       },
       "observability": {
         "enabled": true,

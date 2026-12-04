@@ -91,6 +91,15 @@ OSS_BUCKET=your-oss-bucket ./server-aliyun/scripts/sync-r2-to-oss.sh
    curl -fsS https://api.your-icp-domain.com/healthz
    ```
 
+### 更新发布与数据库迁移注意点
+
+- **容器启动不会自动执行迁移**：`Dockerfile` 直接运行 `node dist/server.mjs`，刻意将代码发布与数据库 schema 变更分开确认。
+- **何时需要执行 `migrate.mjs`**：仅当 `worker-cloudflare/worker-upload/migrations/` 新增了 SQL 迁移文件（如 `0010_*.sql`、`0011_*.sql`）时，在 `docker compose -f server-aliyun/docker-compose.yml up -d --build` 后执行一次：
+  ```bash
+  docker compose -f server-aliyun/docker-compose.yml exec lookme-api node scripts/migrate.mjs
+  ```
+- **幂等安全**：`migrate.mjs` 会比对 `_lookme_migrations` 与 `d1_migrations` 表自动跳过已应用的迁移，没有新迁移时仅输出 `done (0 newly applied)`；普通业务代码更新无需执行，顺手执行也无副作用。
+
 ---
 
 ## 4. 路由模式与直连 OSS 演进说明
