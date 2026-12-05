@@ -79,6 +79,9 @@ export async function deviceRoute(
     }
 
     const now = Date.now();
+    // device_reset：设备端已被持有者「断开/重新广播」（DEVICE_INFO paired=false），
+    // 允许新账号接管；否则 active 且属他人时拒绝（防他人顺手绑定）。
+    const deviceReset = body.device_reset === true;
     const existing = await db
       .prepare(
         `SELECT device_id, owner_id, device_name, model, paired_at_ms, last_seen_at_ms, status
@@ -87,7 +90,7 @@ export async function deviceRoute(
       .bind(rawId)
       .first<DeviceRow>();
 
-    if (existing && existing.status === 'active' && existing.owner_id !== owner) {
+    if (existing && existing.status === 'active' && existing.owner_id !== owner && !deviceReset) {
       throw new DeviceError(409, 'device_already_paired');
     }
 
