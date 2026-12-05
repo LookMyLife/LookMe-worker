@@ -422,7 +422,7 @@ export async function handleChatRequest(
               },
               {
                 type: 'text',
-                text: content || '请直接回答用户在这段语音中说的内容，用自然、简洁的中文回答。',
+                text: content || '请听这段用户语音，理解用户说的话，然后作为 AI 助手直接回答用户的问题或回应用户的话题。禁止转写、复述或翻译语音原文，禁止描述音频本身。用自然、简洁的中文口语回答。',
               },
             ],
           }
