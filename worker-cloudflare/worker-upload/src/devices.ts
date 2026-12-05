@@ -139,6 +139,56 @@ export async function deviceRoute(
     );
   }
 
+  if (path === '/devices/token') {
+    // 方案 B：为已配对设备签发专用云端 Token（device_id 标记），经主 App GATT 安全下发到设备；
+    // 设备在主 App 被强杀后可用它直连 VPS。改密码默认撤销所有设备会话（0008 触发器）。
+    if (request.method !== 'POST') {
+      return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+    }
+    const owner = await authenticate();
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      throw new DeviceError(400, 'invalid_json');
+    }
+    const deviceId = typeof body.device_id === 'string' ? body.device_id.trim().toLowerCase() : '';
+    if (!UUID.test(deviceId)) throw new DeviceError(400, 'invalid_device_id');
+    const days = typeof body.days === 'number' && Number.isInteger(body.days) ? body.days : 90;
+    if (days < 1 || days > 365) throw new DeviceError(400, 'invalid_expiry');
+
+    // 必须是本账号当前 active 的已配对设备
+    const device = await db
+      .prepare(`SELECT device_id FROM devices WHERE device_id = ? AND owner_id = ? AND status = 'active'`)
+      .bind(deviceId, owner)
+      .first<{ device_id: string }>();
+    if (!device) throw new DeviceError(404, 'device_not_found');
+
+    // 每设备同时只保留一个有效 Token：签发前先撤销旧设备 Token（幂等轮换）
+    await db
+      .prepare(
+        `UPDATE user_tokens SET revoked_at_ms = ?
+         WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`,
+      )
+      .bind(Date.now(), owner, deviceId)
+      .run();
+
+    const raw = `lm_${crypto.getRandomValues(new Uint8Array(32)).reduce((acc, b) => acc + b.toString(16).padStart(2, '0'), '')}`;
+    const hashBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    const tokenHash = Array.from(new Uint8Array(hashBytes), (b) => b.toString(16).padStart(2, '0')).join('');
+    const tokenId = crypto.randomUUID();
+    const now = Date.now();
+    const expires = now + days * 86400000;
+    await db
+      .prepare(
+        `INSERT INTO user_tokens (token_id, user_id, token_hash, created_at_ms, expires_at_ms, device_id)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(tokenId, owner, tokenHash, now, expires, deviceId)
+      .run();
+    return json({ token: raw, token_id: tokenId, expires_at: new Date(expires).toISOString() }, 201);
+  }
+
   const singleMatch = /^\/devices\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(path);
   if (singleMatch) {
     if (request.method !== 'DELETE') {

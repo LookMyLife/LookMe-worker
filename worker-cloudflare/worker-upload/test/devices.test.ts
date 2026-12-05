@@ -108,6 +108,74 @@ it('设备被持有者重置后（device_reset）新账号可接管', async () =
   expect((await pair(a.raw, deviceId)).status).toBe(409);
 });
 
+it('POST /devices/token 签发/轮换设备专用 Token（须为已配对设备）', async () => {
+  const deviceId = crypto.randomUUID();
+  const a = await seedUser('account-a');
+  const b = await seedUser('account-b');
+  expect((await pair(a.raw, deviceId)).status).toBe(201);
+
+  // 未配对设备的账号无权签发
+  const otherDevice = crypto.randomUUID();
+  expect((await pair(a.raw, otherDevice)).status).toBe(201);
+  const notPaired = await mf.dispatchFetch('http://localhost/devices/token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${a.raw}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: crypto.randomUUID() }),
+  });
+  expect(notPaired.status).toBe(404);
+
+  // 已配对设备签发成功，返回 lm_ 格式 Token
+  const issue = await mf.dispatchFetch('http://localhost/devices/token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${a.raw}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId, days: 30 }),
+  });
+  expect(issue.status).toBe(201);
+  const issued = (await issue.json()) as { token: string; token_id: string; expires_at: string };
+  expect(issued.token).toMatch(/^lm_[0-9a-f]{64}$/);
+  expect(issued.expires_at).toBeTruthy();
+
+  // 库中只存哈希，且带 device_id 标记
+  const row = await db
+    .prepare(`SELECT device_id, revoked_at_ms FROM user_tokens WHERE token_id = ?`)
+    .bind(issued.token_id)
+    .first<{ device_id: string; revoked_at_ms: number | null }>();
+  expect(row?.device_id).toBe(deviceId);
+  expect(row?.revoked_at_ms).toBeNull();
+
+  // 设备 Token 能通过鉴权（用 /devices 列表验证）
+  const listed = await mf.dispatchFetch('http://localhost/devices', {
+    headers: { Authorization: `Bearer ${issued.token}` },
+  });
+  expect(listed.status).toBe(200);
+
+  // 再次签发轮换：旧 Token 撤销、新 Token 有效
+  const reissue = await mf.dispatchFetch('http://localhost/devices/token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${a.raw}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId, days: 30 }),
+  });
+  expect(reissue.status).toBe(201);
+  const renewed = (await reissue.json()) as { token: string };
+  const oldRow = await db
+    .prepare(`SELECT revoked_at_ms FROM user_tokens WHERE token_id = ?`)
+    .bind(issued.token_id)
+    .first<{ revoked_at_ms: number | null }>();
+  expect(oldRow?.revoked_at_ms).not.toBeNull();
+  const stillWorks = await mf.dispatchFetch('http://localhost/devices', {
+    headers: { Authorization: `Bearer ${issued.token}` },
+  });
+  expect(stillWorks.status).toBe(401);
+
+  // 他人账号对不属于自己的设备签发被拒
+  const foreign = await mf.dispatchFetch('http://localhost/devices/token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${b.raw}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId }),
+  });
+  expect(foreign.status).toBe(404);
+});
+
 it('同账号重复 pair 幂等返回 200', async () => {
   const deviceId = crypto.randomUUID();
   const a = await seedUser('account-a');
