@@ -119,6 +119,31 @@ function extractDeltaFromOpenAiSse(dataStr: string): string {
   return '';
 }
 
+/**
+ * 对话保留策略：每用户仅保留最近 30 天的消息，节省数据库容量。
+ * 在每次写入新消息时顺带清理（SQLite 单条 DELETE 毫秒级）；
+ * 同时清掉已无任何消息且 30 天未更新的空会话。
+ */
+const CHAT_RETENTION_DAYS = 30;
+const chatCleanupLastRunAt = new Map<string, number>();
+
+async function cleanupExpiredChat(db: D1Database, owner: string): Promise<void> {
+  const last = chatCleanupLastRunAt.get(owner) ?? 0;
+  const now = Date.now();
+  if (now - last < 60_000) return; // 每用户每分钟最多清一次
+  chatCleanupLastRunAt.set(owner, now);
+  const cutoff = now - CHAT_RETENTION_DAYS * 24 * 3600 * 1000;
+  await db.batch([
+    db.prepare(`DELETE FROM chat_messages WHERE owner_id = ? AND created_at_ms < ?`).bind(owner, cutoff),
+    db
+      .prepare(
+        `DELETE FROM chat_sessions WHERE owner_id = ? AND updated_at_ms < ?
+         AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = chat_sessions.session_id)`,
+      )
+      .bind(owner, cutoff),
+  ]);
+}
+
 async function persistTurn(
   db: D1Database,
   session: SessionRow,
@@ -250,6 +275,38 @@ export async function handleChatRequest(
         );
       }
       return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
+    }
+
+    if (path === '/chat/sync') {
+      // 设备经主 App 中继拉取增量对话（双向同步）：?since=<ms> 返回该用户此后全部会话消息
+      const owner = await authenticate(request, db);
+      if (request.method !== 'GET') {
+        return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+      }
+      const sinceMs = Number.parseInt(url.searchParams.get('since') ?? '0', 10) || 0;
+      const limit = Math.min(500, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '200', 10) || 200));
+      const rows = await db
+        .prepare(
+          `SELECT message_id, role, content, source, device_id, created_at_ms
+           FROM chat_messages
+           WHERE owner_id = ? AND created_at_ms > ?
+           ORDER BY created_at_ms ASC
+           LIMIT ?`,
+        )
+        .bind(owner, sinceMs, limit)
+        .all<MessageRow>();
+      return json(
+        {
+          messages: (rows.results ?? []).map((r) => ({
+            id: r.message_id,
+            role: r.role,
+            text: r.content,
+            source: r.source,
+            ts: r.created_at_ms,
+          })),
+        },
+        200,
+      );
     }
 
     const sessionMatch = /^\/chat\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(path);
@@ -404,6 +461,7 @@ export async function handleChatRequest(
         .bind(session.session_id, owner, MAX_HISTORY_MESSAGES)
         .all<{ role: 'user' | 'assistant'; content: string }>();
 
+      await cleanupExpiredChat(db, owner);
       const baseUrl = (chatConfig.baseUrl?.trim() || DEFAULT_DASHSCOPE_BASE_URL).replace(/\/+$/, '');
       const model = chatConfig.model?.trim() || DEFAULT_DASHSCOPE_CHAT_MODEL;
       const endpoint = `${baseUrl}/chat/completions`;

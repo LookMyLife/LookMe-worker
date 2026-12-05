@@ -217,6 +217,88 @@ describe('chat voice relay (audio_base64 → qwen omni input_audio)', () => {
     }
   });
 
+  it('GET /chat/sync returns incremental messages with ids and timestamps for device sync', async () => {
+    const dir = makeTempDir('lookme-sync-');
+    const config: ServerConfig = {
+      port: 0,
+      host: '127.0.0.1',
+      dbPath: join(dir, 'lookme.db'),
+      storageMode: 'local',
+      localStorageDir: join(dir, 'storage'),
+      ai: {},
+      hosts: { debug: 'debug.local' },
+      flags: {
+        photoAnalysisEnabled: false,
+        outboxBatchSize: 10,
+        outboxLeaseSeconds: 60,
+        outboxRetryBaseSeconds: 60,
+        outboxRetryMaxSeconds: 3600,
+        outboxCronIntervalMs: 0,
+        storyGenerationEnabled: false,
+        comicGenerationEnabled: false,
+        comicAllowAllAuthenticatedUsers: true,
+        comicGeneratorOwnerIds: '',
+        comicFlareEnabled: false,
+        debugAllowHttpCookie: false,
+      },
+    };
+    const mockChat = {
+      apiKey: 'test-dashscope-key',
+      baseUrl: 'https://dashscope.test/v1',
+      model: 'qwen3.8-omni-flash',
+      fetchImpl: (async () =>
+        new Response('data: {"choices":[{"delta":{"content":"好的"}}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })) as typeof fetch,
+    };
+    const app = createLookMeApp(config, { chat: mockChat, disableCron: true });
+    try {
+      applyMigrations(app.db);
+      const userId = randomUUID();
+      const rawToken = `lm_${'d'.repeat(64)}`;
+      const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+      const now = Date.now();
+      await app.db.batch([
+        app.db.prepare('INSERT INTO users (user_id, username, status, created_at_ms) VALUES (?, ?, ?, ?)').bind(userId, 'dave', 'active', now),
+        app.db.prepare('INSERT INTO user_tokens (token_id, user_id, token_hash, created_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?)').bind(randomUUID(), userId, tokenHash, now, now + 86_400_000),
+      ]);
+      // 发一条消息产生两行记录
+      const sendRes = await app.fetch(
+        new Request('http://api.local/chat/messages', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${rawToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: '同步测试', source: 'ios_app', stream: true }),
+        }),
+      );
+      expect(sendRes.status).toBe(200);
+      await sendRes.text();
+
+      // 全量同步：since=0 返回 user + assistant 两条，含 id/text/ts
+      const syncRes = await app.fetch(new Request('http://api.local/chat/sync?since=0', {
+        headers: { Authorization: `Bearer ${rawToken}` },
+      }));
+      expect(syncRes.status).toBe(200);
+      const sync = (await syncRes.json()) as { messages: Array<{ id: string; role: string; text: string; ts: number }> };
+      expect(sync.messages).toHaveLength(2);
+      expect(sync.messages[0].role).toBe('user');
+      expect(sync.messages[0].text).toBe('同步测试');
+      expect(sync.messages[0].id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(sync.messages[0].ts).toBeGreaterThan(0);
+      expect(sync.messages[1].role).toBe('assistant');
+
+      // 增量同步：since=最后一条 ts 之后应返回空
+      const lastTs = sync.messages[1].ts;
+      const incRes = await app.fetch(new Request(`http://api.local/chat/sync?since=${lastTs}`, {
+        headers: { Authorization: `Bearer ${rawToken}` },
+      }));
+      const inc = (await incRes.json()) as { messages: unknown[] };
+      expect(inc.messages).toHaveLength(0);
+    } finally {
+      await app.close?.();
+    }
+  });
+
   it('rejects oversized audio with 413 audio_too_large', async () => {
     const dir = makeTempDir('lookme-voice-oversize-');
     const config: ServerConfig = {
