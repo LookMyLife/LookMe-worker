@@ -11,3 +11,6 @@
 
 # Wrangler 本机缓存与运行状态（包含账号缓存，不属于项目源码）。
 .wrangler/
+
+# 本机凭据文件（如 DashScope API Key），绝不入库
+key
