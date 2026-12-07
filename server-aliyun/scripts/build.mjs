@@ -142,13 +142,11 @@ const debugPublicTextPlugin = {
   },
 };
 
-await esbuild.build({
-  entryPoints: [resolve(root, 'src/index.ts')],
+const sharedBuildOptions = {
   bundle: true,
   platform: 'node',
   target: 'node22',
   format: 'esm',
-  outfile: resolve(root, 'dist/server.mjs'),
   sourcemap: true,
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version ?? '0.0.0'),
@@ -161,4 +159,16 @@ await esbuild.build({
   external: ['ali-oss', 'sharp', 'undici', 'jpeg-js', 'node:*'],
   plugins: [debugPublicTextPlugin],
   logLevel: 'info',
+};
+
+await esbuild.build({
+  ...sharedBuildOptions,
+  entryPoints: [resolve(root, 'src/index.ts')],
+  outfile: resolve(root, 'dist/server.mjs'),
+});
+
+await esbuild.build({
+  ...sharedBuildOptions,
+  entryPoints: [resolve(root, 'src/daily-review-cli.ts')],
+  outfile: resolve(root, 'dist/daily-review.mjs'),
 });

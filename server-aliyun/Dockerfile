@@ -29,6 +29,7 @@ COPY --from=builder /repo/server-aliyun/scripts/migrate.mjs ./scripts/migrate.mj
 COPY --from=builder /repo/server-aliyun/scripts/import-d1.mjs ./scripts/import-d1.mjs
 COPY --from=builder /repo/server-aliyun/scripts/users.mjs ./scripts/users.mjs
 COPY --from=builder /repo/server-aliyun/scripts/backfill.mjs ./scripts/backfill.mjs
+COPY --from=builder /repo/server-aliyun/scripts/daily-review.mjs ./scripts/daily-review.mjs
 COPY --from=builder /repo/server-aliyun/scripts/ops.mjs ./scripts/ops.mjs
 COPY --from=builder /repo/worker-cloudflare/worker-upload/migrations ./worker-cloudflare/worker-upload/migrations
 COPY --from=builder /repo/worker-cloudflare/config/analysis-profiles.json ./worker-cloudflare/config/analysis-profiles.json
