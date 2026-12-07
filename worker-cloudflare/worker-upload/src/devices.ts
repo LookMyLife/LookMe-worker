@@ -103,6 +103,16 @@ export async function deviceRoute(
         )
         .bind(owner, deviceName, model, now, rawId)
         .run();
+      if (existing.owner_id !== owner) {
+        // 跨账号接管：立即撤销前任持有者为该设备签发的专用云端 Token，防止旧账号残留直连权限
+        await db
+          .prepare(
+            `UPDATE user_tokens SET revoked_at_ms = ?
+             WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`,
+          )
+          .bind(now, existing.owner_id, rawId)
+          .run();
+      }
       return json(
         formatDevice({
           device_id: rawId,
@@ -196,13 +206,22 @@ export async function deviceRoute(
     }
     const owner = await authenticate();
     const deviceId = singleMatch[1].toLowerCase();
+    const now = Date.now();
     const result = await db
       .prepare(`UPDATE devices SET status = 'unpaired', last_seen_at_ms = ? WHERE device_id = ? AND owner_id = ? AND status = 'active'`)
-      .bind(Date.now(), deviceId, owner)
+      .bind(now, deviceId, owner)
       .run();
     if (!result.meta.changes) {
       throw new DeviceError(404, 'device_not_found');
     }
+    // 混合架构安全闭环：解绑时同步撤销该设备的专用云端 Token（不影响主 App 自身会话）
+    await db
+      .prepare(
+        `UPDATE user_tokens SET revoked_at_ms = ?
+         WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL`,
+      )
+      .bind(now, owner, deviceId)
+      .run();
     return new Response(null, { status: 204 });
   }
 

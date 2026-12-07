@@ -11,7 +11,7 @@
 
 - 架构、开发命令、Cloudflare 配置和远端授权规则见 `CLAUDE.md`；开始工作前同时读取该文件。
 - 登录、设备 Token、密码管理和保留会话选项见 `worker-cloudflare/worker-upload/README.md`。`user_id` 是账号数据归属，设备 Token 不创建新的业务身份。
-- 设备专用云端 Token（方案 B）：`POST /devices/token` 为本账号 active 设备签发 `lm_` Token（哈希落库 user_tokens，带 device_id 标记，默认 90 天；签发前自动撤销该设备旧 Token；改密码默认撤销全部设备会话）。App 在配对成功后经 PAIR_CTRL `provision_token` 下发；设备在主 App 被强杀后用它直连 VPS（对话/上传/同步），未配对设备或他人账号签发返回 404。回归见 `worker-upload/test/devices.test.ts`。
+- 设备专用云端 Token（混合架构 / 方案 B）：`POST /devices/token` 为本账号 active 设备签发 `lm_` Token（哈希落库 user_tokens，带 device_id 标记，默认 90 天；签发前自动撤销该设备旧 Token；改密码默认撤销全部设备会话；`DELETE /devices/:device_id` 解绑及 `POST /devices/pair` 跨账号 `device_reset` 接管时同步撤销该设备的专用 Token，不影响主 App 会话）。App 在配对成功后经分包控制信道 `CHAT_RX`（并兼容旧版 `PAIR_CTRL`）下发 `provision_token`；设备优先通过自身 Wi-Fi / 4G 直连 VPS（对话/上传/同步），未配对设备或他人账号签发返回 404。回归见 `worker-upload/test/devices.test.ts`。
 - 设备换账号重绑：`POST /devices/pair` 带 `device_reset: true`（App 依据 DEVICE_INFO `paired=false` 即设备端已断开重置）时允许新账号接管 active 设备；未带该标记时他人抢绑仍返回 `409 device_already_paired`。回归见 `worker-upload/test/devices.test.ts`。
 - 上线前密码安全评估见 `ATTATION.md`。当前受控测试密码方案不能直接视为生产安全基准。
 - App 协作规则见对应 App 仓库的 `AGENTS.md`，登录与日常读取契约见其 `shared/contracts/daily-feed.md`。

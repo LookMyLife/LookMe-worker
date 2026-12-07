@@ -185,3 +185,53 @@ it('同账号重复 pair 幂等返回 200', async () => {
   const row = await db.prepare(`SELECT owner_id FROM devices WHERE device_id = ?`).bind(deviceId).first<{ owner_id: string }>();
   expect(row?.owner_id).toBe('account-a');
 });
+
+it('DELETE /devices/:id 解绑同步撤销设备专用 Token，保留主 App 会话', async () => {
+  const deviceId = crypto.randomUUID();
+  const a = await seedUser('account-a');
+  expect((await pair(a.raw, deviceId)).status).toBe(201);
+
+  const issue = await mf.dispatchFetch('http://localhost/devices/token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${a.raw}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId }),
+  });
+  expect(issue.status).toBe(201);
+  const issued = (await issue.json()) as { token: string; token_id: string };
+
+  // 解绑前设备 Token 可用
+  expect((await mf.dispatchFetch('http://localhost/devices', { headers: { Authorization: `Bearer ${issued.token}` } })).status).toBe(200);
+
+  // 解绑设备
+  const unpair = await mf.dispatchFetch(`http://localhost/devices/${deviceId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${a.raw}` },
+  });
+  expect(unpair.status).toBe(204);
+
+  // 设备专用 Token 立即失效，主 App 会话仍有效
+  expect((await mf.dispatchFetch('http://localhost/devices', { headers: { Authorization: `Bearer ${issued.token}` } })).status).toBe(401);
+  expect((await mf.dispatchFetch('http://localhost/devices', { headers: { Authorization: `Bearer ${a.raw}` } })).status).toBe(200);
+});
+
+it('跨账号 device_reset 接管时立即撤销原持有者的设备专用 Token', async () => {
+  const deviceId = crypto.randomUUID();
+  const a = await seedUser('account-a');
+  const b = await seedUser('account-b');
+  expect((await pair(a.raw, deviceId)).status).toBe(201);
+
+  const issueA = await mf.dispatchFetch('http://localhost/devices/token', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${a.raw}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId }),
+  });
+  expect(issueA.status).toBe(201);
+  const tokenA = ((await issueA.json()) as { token: string }).token;
+
+  // 新账号通过 device_reset 接管
+  expect((await pair(b.raw, deviceId, { device_reset: true })).status).toBe(200);
+
+  // 原持有者设备 Token 立即失效，原持有者主 App 会话不受影响
+  expect((await mf.dispatchFetch('http://localhost/devices', { headers: { Authorization: `Bearer ${tokenA}` } })).status).toBe(401);
+  expect((await mf.dispatchFetch('http://localhost/devices', { headers: { Authorization: `Bearer ${a.raw}` } })).status).toBe(200);
+});
