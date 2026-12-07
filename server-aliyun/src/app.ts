@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { uploadWorker, image2txtWorker, storyWorker, comicWorker, debugWorker } from '#worker-registry';
+import { uploadWorker, image2txtWorker, storyWorker, comicWorker, debugWorker, dailyReview } from '#worker-registry';
 import { installRuntimeShims } from './runtime-shim';
 import { SqliteD1Adapter } from './adapters/d1-sqlite';
 import { LocalFsR2Adapter, OssR2Adapter, type ObjectUrlSigner } from './adapters/r2-oss';
@@ -45,6 +45,7 @@ export interface LookMeAppOverrides {
 export interface LookMeApp {
   fetch(request: Request): Promise<Response>;
   runOutboxCron(): Promise<void>;
+  runDailyReviewCron(nowMs?: number): Promise<{ date: string; generated: number; failed: number }>;
   drainBackground(): Promise<void>;
   close(): Promise<void>;
   readonly db: SqliteD1Adapter;
@@ -172,12 +173,59 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     );
   }
 
+  const dailyReviewEnabled = config.flags.dailyReviewEnabled ?? true;
+  const dailyReviewModel = config.flags.dailyReviewModel?.trim() || dailyReview.DEFAULT_DAILY_REVIEW_MODEL;
+  const dailyReviewHourBj = config.flags.dailyReviewHourBj ?? 23;
+  const dailyReviewMinuteBj = config.flags.dailyReviewMinuteBj ?? 55;
+  let dailyReviewRunning = false;
+
+  async function runDailyReviewCron(nowMs = Date.now()): Promise<{ date: string; generated: number; failed: number }> {
+    const date = dailyReview.beijingDateString(nowMs);
+    if (!dailyReviewEnabled || !env.AI || dailyReviewRunning) {
+      return { date, generated: 0, failed: 0 };
+    }
+    dailyReviewRunning = true;
+    let generated = 0;
+    let failed = 0;
+    try {
+      const pendingOwners = await dailyReview.findUsersPendingDailyReview(env.DB, date);
+      for (const ownerId of pendingOwners) {
+        try {
+          const outcome = await dailyReview.generateAndPersistDailyReview(env.DB, env.AI, ownerId, date, {
+            model: dailyReviewModel,
+            nowMs,
+          });
+          if (outcome.status === 'generated') {
+            generated++;
+            console.info(JSON.stringify({ event: 'daily_review_generated', owner_id: ownerId, date, model: dailyReviewModel }));
+          }
+        } catch (error) {
+          failed++;
+          console.error(JSON.stringify({ event: 'daily_review_failed', owner_id: ownerId, date, error: String(error) }));
+        }
+      }
+      return { date, generated, failed };
+    } finally {
+      dailyReviewRunning = false;
+    }
+  }
+
   let cronTimer: ReturnType<typeof setInterval> | null = null;
   if (!overrides.disableCron && config.flags.outboxCronIntervalMs > 0) {
     cronTimer = setInterval(() => {
       void runOutboxCron().catch((error) => {
         console.error(JSON.stringify({ event: 'outbox_cron_error', error: String(error) }));
       });
+      if (dailyReviewEnabled && env.AI) {
+        const nowMs = Date.now();
+        const bj = dailyReview.beijingClockParts(nowMs);
+        const reachedSchedule = bj.hour > dailyReviewHourBj || (bj.hour === dailyReviewHourBj && bj.minute >= dailyReviewMinuteBj);
+        if (reachedSchedule) {
+          void runDailyReviewCron(nowMs).catch((error) => {
+            console.error(JSON.stringify({ event: 'daily_review_cron_error', error: String(error) }));
+          });
+        }
+      }
     }, config.flags.outboxCronIntervalMs);
     cronTimer.unref?.();
   }
@@ -286,6 +334,8 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
           chat_configured: Boolean(chatConfig.apiKey),
           chat_model: chatConfig.model,
           photo_analysis_enabled: env.PHOTO_ANALYSIS_ENABLED,
+          daily_review_enabled: dailyReviewEnabled,
+          daily_review_model: dailyReviewModel,
         },
         { headers: { 'Cache-Control': 'no-store' } },
       );
@@ -356,5 +406,5 @@ export function createLookMeApp(config: ServerConfig, overrides: LookMeAppOverri
     db.close();
   }
 
-  return { fetch, runOutboxCron, drainBackground, close, db, env, queue };
+  return { fetch, runOutboxCron, runDailyReviewCron, drainBackground, close, db, env, queue };
 }

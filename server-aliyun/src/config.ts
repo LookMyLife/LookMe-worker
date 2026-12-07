@@ -44,6 +44,10 @@ export interface ServerConfig {
     comicAllowAllAuthenticatedUsers: boolean;
     comicGeneratorOwnerIds: string;
     comicFlareEnabled: boolean;
+    dailyReviewEnabled?: boolean;
+    dailyReviewModel?: string;
+    dailyReviewHourBj?: number;
+    dailyReviewMinuteBj?: number;
     debugPassword?: string;
     debugAllowHttpCookie: boolean;
   };
@@ -131,6 +135,10 @@ export function loadConfig(): ServerConfig {
       comicAllowAllAuthenticatedUsers: boolEnv('COMIC_ALLOW_ALL_AUTHENTICATED_USERS', true),
       comicGeneratorOwnerIds: process.env.COMIC_GENERATOR_OWNER_IDS ?? '',
       comicFlareEnabled: boolEnv('COMIC_FLARE_ENABLED', true),
+      dailyReviewEnabled: boolEnv('DAILY_REVIEW_ENABLED', true),
+      dailyReviewModel: process.env.DAILY_REVIEW_MODEL?.trim() || '@cf/qwen/qwen3.8-27b',
+      dailyReviewHourBj: intEnv('DAILY_REVIEW_HOUR_BJ', 23),
+      dailyReviewMinuteBj: intEnv('DAILY_REVIEW_MINUTE_BJ', 55),
       debugPassword: process.env.DEBUG_PASSWORD || undefined,
       debugAllowHttpCookie: boolEnv('DEBUG_ALLOW_HTTP_COOKIE', false),
     },
