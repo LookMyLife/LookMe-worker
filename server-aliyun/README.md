@@ -119,46 +119,66 @@ OSS_BUCKET=your-oss-bucket ./server-aliyun/scripts/sync-r2-to-oss.sh
 
 ---
 
-## 5. 阿里云 VPS 运维与管理脚本
+## 5. 统一运维与 API 操作工具（`scripts/lookme.mjs`）
 
-以下脚本直接操作 VPS 本地 SQLite（不依赖 Wrangler/Cloudflare D1），既可在宿主机（Node >= 22.13）直接执行，也可在容器内通过 `docker compose exec lookme-api node scripts/...` 执行：
+所有日常运维、账号/Token 管理以及故事/漫画/每日回顾生成已统一收口至 **`scripts/lookme.mjs`**（完整参数与用法手册见 [LOOKME_CLI.md](LOOKME_CLI.md)，支持 `--help` 与各分组 `--help`；原 `users.mjs` / `backfill.mjs` / `daily-review.mjs` / `ops.mjs` 仍保留兼容）。
 
-### 5.1 用户、密码与 Token 管理（替代 `worker-upload` 的 `npm run users`）
+在容器内执行前缀：`docker compose -f server-aliyun/docker-compose.yml exec lookme-api node scripts/lookme.mjs ...`
+在宿主机执行前缀：`npm --prefix server-aliyun run lookme -- ...`（可附 `--db server-aliyun/data/lookme.db`）
 
-```bash
-# 查看用户列表
-npm --prefix server-aliyun run users -- list-users --db server-aliyun/data/lookme.db
-
-# 创建用户 & 设置密码（密码文件须在仓库外且权限 0600，12-128 字符）
-npm --prefix server-aliyun run users -- create-user --username alice --db server-aliyun/data/lookme.db
-npm --prefix server-aliyun run users -- set-password --user alice --password-file /tmp/alice.pass --db server-aliyun/data/lookme.db
-
-# 签发 / 查看 / 撤销管理员 Token
-npm --prefix server-aliyun run users -- issue-token --user alice --out /tmp/alice.token --days 90 --db server-aliyun/data/lookme.db
-npm --prefix server-aliyun run users -- list-tokens --user alice --db server-aliyun/data/lookme.db
-npm --prefix server-aliyun run users -- revoke-token --token-id <TOKEN_ID> --db server-aliyun/data/lookme.db
-```
-
-### 5.2 历史照片补跑分析（替代 `pipeline.mjs backfill`）
+### 5.1 用户增删改查与 Token 管理（`user` / `token`）
 
 ```bash
-# 先只读预览符合条件的照片数
-npm --prefix server-aliyun run backfill -- --owner alice --version v3 --max-photos 20 --db server-aliyun/data/lookme.db
+# 查看详细帮助
+node scripts/lookme.mjs user --help
+node scripts/lookme.mjs token --help
 
-# 确认触发真实模型推理费用后再加 --confirm-model-calls 写入 Outbox
-npm --prefix server-aliyun run backfill -- --owner alice --version v3 --max-photos 20 --db server-aliyun/data/lookme.db --confirm-model-calls
+# 用户 CRUD 与密码
+node scripts/lookme.mjs user list
+node scripts/lookme.mjs user show --user alice
+node scripts/lookme.mjs user create --username alice
+node scripts/lookme.mjs user rename --user alice --username alice_new
+node scripts/lookme.mjs user set-password --user alice --password-file /root/secrets/alice.pass
+node scripts/lookme.mjs user disable --user alice
+node scripts/lookme.mjs user enable --user alice
+node scripts/lookme.mjs user delete --user alice
+
+# 管理员/CLI Token（device_id 为 NULL，独立于 App 会话与硬件设备）
+mkdir -p -m 700 /root/lookme-tokens
+node scripts/lookme.mjs token issue --user alice --out /root/lookme-tokens/alice.token --days 90
+node scripts/lookme.mjs token list --user alice
+node scripts/lookme.mjs token revoke --token-id <TOKEN_ID>
+node scripts/lookme.mjs token revoke-all --user alice [--include-device]
 ```
 
-### 5.3 数据库状态巡检（只读）
+### 5.2 Story / Comic / Daily Review 统一生成（`story` / `comic` / `review`）
+
+支持 **`--user <用户名>` 本地直连**（免签发 Token、免 SSH 隧道，自动复用 Worker 真实鉴权与落库逻辑，无残留 Token）和 **`--base-url + --token-file` 远程 HTTP** 两种模式；本地模式下省略 `--confirm-model-call` 时为只读预览：
 
 ```bash
-npm --prefix server-aliyun run ops -- status --db server-aliyun/data/lookme.db
-# 或在容器内直接执行（自动读取 /data/lookme.db）：
-docker compose exec lookme-api node scripts/ops.mjs status
+# 查看详细帮助
+node scripts/lookme.mjs story --help
+node scripts/lookme.mjs comic --help
+node scripts/lookme.mjs review --help
+
+# Story：预览 -> 生成 -> 查看 story_id 与漫画状态
+node scripts/lookme.mjs story generate --user alice --date 2026-12-07
+node scripts/lookme.mjs story generate --user alice --date 2026-12-07 --confirm-model-call
+node scripts/lookme.mjs story list --user alice --date 2026-12-07
+
+# Comic：按日期批量为缺失漫画的故事生成，或按 --story-id 单条生成/下载
+node scripts/lookme.mjs comic generate --user alice --date 2026-12-07 --confirm-model-call
+node scripts/lookme.mjs comic generate --user alice --story-id <STORY_UUID> --confirm-model-call
+node scripts/lookme.mjs comic download --user alice --run-id <RUN_UUID> --out /tmp/comic.png
+
+# 每日回顾小票（Cloudflare Workers AI，默认 @cf/qwen/qwen3.8-27b）
+node scripts/lookme.mjs review generate --user alice --date 2026-12-07 --confirm-model-call
+node scripts/lookme.mjs review list --user alice
 ```
 
-### 5.4 手动触发故事与漫画生成（复用原有 `story` / `comic` CLI）
+### 5.3 状态巡检与历史照片分析补跑（`ops`）
 
-`worker-story` 与 `worker-comic` 的 CLI 本质为纯 HTTP 客户端，但要求 `--base-url` 为 HTTPS 或本地回环地址：
-- **备案前**：在本机通过 SSH 隧道转发 `ssh -N -L 8787:127.0.0.1:8787 root@<VPS公网IP>`，然后传入 `--base-url http://127.0.0.1:8787` 即可直接复用原命令；
-- **备案后**：直接传入 `--base-url https://你的备案域名`。
+```bash
+node scripts/lookme.mjs ops status
+node scripts/lookme.mjs ops backfill --user alice --version v3 --max-photos 20 [--confirm-model-call]
+```

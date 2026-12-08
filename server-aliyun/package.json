@@ -15,6 +15,7 @@
     "migrate": "node scripts/migrate.mjs",
     "import-d1": "node scripts/import-d1.mjs",
     "users": "node scripts/users.mjs",
+    "lookme": "node scripts/lookme.mjs",
     "backfill": "node scripts/backfill.mjs",
     "daily-review": "node scripts/daily-review.mjs",
     "ops": "node scripts/ops.mjs",
