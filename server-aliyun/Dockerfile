@@ -28,6 +28,7 @@ COPY --from=builder /repo/server-aliyun/dist ./dist
 COPY --from=builder /repo/server-aliyun/scripts/migrate.mjs ./scripts/migrate.mjs
 COPY --from=builder /repo/server-aliyun/scripts/import-d1.mjs ./scripts/import-d1.mjs
 COPY --from=builder /repo/server-aliyun/scripts/users.mjs ./scripts/users.mjs
+COPY --from=builder /repo/server-aliyun/scripts/lookme.mjs ./scripts/lookme.mjs
 COPY --from=builder /repo/server-aliyun/scripts/backfill.mjs ./scripts/backfill.mjs
 COPY --from=builder /repo/server-aliyun/scripts/daily-review.mjs ./scripts/daily-review.mjs
 COPY --from=builder /repo/server-aliyun/scripts/ops.mjs ./scripts/ops.mjs

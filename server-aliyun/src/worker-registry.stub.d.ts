@@ -46,3 +46,14 @@ export declare const dailyReview: {
     | { status: 'generated'; review: Record<string, unknown> }
   >;
 };
+export declare const storyProfilesCatalog: {
+  readonly default_version: string;
+  readonly profiles: Record<string, { readonly model: string }>;
+  readonly model_defaults: Record<string, string>;
+};
+export declare const comicCatalog: {
+  readonly defaultModel: string;
+  readonly models: readonly string[];
+  readonly uuid: RegExp;
+  isModel(model: unknown): model is string;
+};

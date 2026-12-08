@@ -172,3 +172,9 @@ await esbuild.build({
   entryPoints: [resolve(root, 'src/daily-review-cli.ts')],
   outfile: resolve(root, 'dist/daily-review.mjs'),
 });
+
+await esbuild.build({
+  ...sharedBuildOptions,
+  entryPoints: [resolve(root, 'src/lookme-cli.ts')],
+  outfile: resolve(root, 'dist/lookme-cli.mjs'),
+});
