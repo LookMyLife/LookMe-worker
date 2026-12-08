@@ -8,7 +8,7 @@ const TOKEN = 'lm_' + 'a'.repeat(64);
 const QWEN = '@cf/qwen/qwen3.8-27b';
 const GEMMA = '@cf/google/gemma-4-26b-a4b-it';
 const args = () => ['--base-url', 'http://localhost:8787', '--token-file', tokenFile, '--date', '2026-11-21', '--confirm-model-call'];
-const successData = (extra = {}) => ({ date: '2026-11-21', story_count: 2, story_count_mode: 'auto', photo_count: 3, model: QWEN, story_version: 'v5', stories: [{ title: '故事1' }, { title: '故事2' }], request_id: 'test-id', ...extra });
+const successData = (extra = {}) => ({ date: '2026-11-21', story_count: 2, story_count_mode: 'auto', photo_count: 3, model: QWEN, story_version: 'v6', stories: [{ title: '故事1' }, { title: '故事2' }], request_id: 'test-id', ...extra });
 const success = () => Response.json(successData());
 beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'lookme-story-cli-')); tokenFile = path.join(folder, 'user.token');
@@ -29,7 +29,7 @@ it('Token仅进入请求头，不进入正文、URL和返回值', async () => {
   expect(url).toBe('http://localhost:8787/stories'); expect(options.redirect).toBe('error');
   expect(options.headers.Authorization).toBe('Bearer ' + TOKEN);
   expect(options.body).not.toContain(TOKEN); expect(JSON.stringify(result)).not.toContain(TOKEN);
-  expect(JSON.parse(options.body)).toEqual({ date: '2026-11-21', model: QWEN, story_version: 'v5' });
+  expect(JSON.parse(options.body)).toEqual({ date: '2026-11-21', model: QWEN, story_version: 'v6' });
   expect(JSON.parse(options.body)).not.toHaveProperty('story_count');
 });
 it('保存为0600的新文件；已有输出会在模型调用前拒绝', async () => {
@@ -92,13 +92,13 @@ it('保存结果时仍在终端返回覆盖信息，不能隐藏精选后的未�
 
 it('离线列模型不读Token、不访问网络',async()=>{
   const fetch=vi.fn();const result=await run(['--list-models'],fetch);
-  expect(result.models).toEqual([{model:QWEN,story_version:'v5',story_count_mode:'auto'},{model:GEMMA,story_version:'v5-gemma',story_count_mode:'auto'}]);
+  expect(result.models).toEqual([{model:QWEN,story_version:'v6',story_count_mode:'auto'},{model:GEMMA,story_version:'v6-gemma',story_count_mode:'auto'}]);
   expect(fetch).not.toHaveBeenCalled();
 });
 it('选择Gemma，无固定数量，保存实际模型与返回的数量',async()=>{
-  const fetch=vi.fn(async()=>Response.json(successData({model:GEMMA,story_version:'v5-gemma',story_count:1,stories:[{}]})));
+  const fetch=vi.fn(async()=>Response.json(successData({model:GEMMA,story_version:'v6-gemma',story_count:1,stories:[{}]})));
   const result=await run([...args(),'--model',GEMMA],fetch);
-  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({date:'2026-11-21',model:GEMMA,story_version:'v5-gemma'});
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({date:'2026-11-21',model:GEMMA,story_version:'v6-gemma'});
   expect(result.story_count).toBe(1);expect(result.model).toBe(GEMMA);
 });
 it.each(['@cf/unknown/model','https://evil.example','__proto__'])('未知模型在请求前拒绝：%s',async model=>{

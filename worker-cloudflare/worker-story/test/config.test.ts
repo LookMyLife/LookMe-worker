@@ -9,7 +9,7 @@ it('离线配置检查：共用D1，不接入自动管道，本地不绑定远�
   expect(config).toMatchObject({ database: 'lookme-dev', manual_only: true });
   expect(typeof config.generation_enabled).toBe('boolean');
   await expect(validateConfig()).resolves.toBeUndefined();
-  expect(Object.keys(await fingerprints())).toEqual(['v1', 'v2', 'v3', 'v4', 'v5', 'v5-gemma']);
+  expect(Object.keys(await fingerprints())).toEqual(['v1', 'v2', 'v3', 'v4', 'v5', 'v5-gemma', 'v6', 'v6-gemma']);
   expect(canonical({ b: { d: 1, c: 2 }, a: 3 })).toBe(canonical({ a: 3, b: { c: 2, d: 1 } }));
 });
 it('锁定版本不能修改或删除；新版本可追加', async () => {
@@ -25,9 +25,9 @@ it('锁定版本不能修改或删除；新版本可追加', async () => {
     const original = JSON.parse(await fs.readFile(file, 'utf8'));
     await fs.writeFile(file, JSON.stringify({ ...original, profiles: { ...original.profiles, v1: { ...original.profiles.v1, system_prompt: '改变了历史语义' } } }));
     await expect(lockProfiles(root)).rejects.toThrow('拒绝修改或删除');
-    const added = { ...original, profiles: { ...original.profiles, v6: { ...original.profiles.v5, temperature: 0.3 } } };
+    const added = { ...original, profiles: { ...original.profiles, v7: { ...original.profiles.v6, temperature: 0.3 } } };
     await fs.writeFile(file, JSON.stringify(added));
-    expect(await lockProfiles(root)).toEqual(['v6']);
+    expect(await lockProfiles(root)).toEqual(['v7']);
     expect(await lockProfiles(root)).toEqual([]);
     const withoutV1 = { ...added.profiles }; delete withoutV1.v1;
     await fs.writeFile(file, JSON.stringify({ ...added, profiles: withoutV1 }));
