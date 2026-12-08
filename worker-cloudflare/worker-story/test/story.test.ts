@@ -44,8 +44,13 @@ async function seed(options: { owner?: string; uploaded?: number; captured?: num
   const status = options.status ?? 'succeeded';
   if (status !== 'missing') {
     await db.prepare(`INSERT INTO photo_analyses (photo_id,analysis_version,model,status,next_attempt_at_ms,provider_attempt_id,provider_submitted_at_ms,result_text,created_at_ms,updated_at_ms)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id, options.version ?? 'v2', options.model ?? ANALYSIS_MODEL, status, NOW,
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id, options.version ?? 'v3', options.model ?? ANALYSIS_MODEL, status, NOW,
         status === 'succeeded' ? 'local-attempt' : null, status === 'succeeded' ? NOW : null, status === 'succeeded' ? options.text ?? '公园中有树木与长椅。' : null, NOW, NOW).run();
+    if (!options.version) {
+      await db.prepare(`INSERT INTO photo_analyses (photo_id,analysis_version,model,status,next_attempt_at_ms,provider_attempt_id,provider_submitted_at_ms,result_text,created_at_ms,updated_at_ms)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(id, 'v2', options.model ?? ANALYSIS_MODEL, status, NOW,
+          status === 'succeeded' ? 'local-attempt' : null, status === 'succeeded' ? NOW : null, status === 'succeeded' ? options.text ?? '公园中有树木与长椅。' : null, NOW, NOW).run();
+    }
   }
   return id;
 }
@@ -345,7 +350,7 @@ describe('自动故事数与模型选择', () => {
     });
     const response=await invoke(autoRequest());expect(response.status).toBe(200);
     const data=await response.json() as any;
-    expect(data).toMatchObject({story_version:'v5',model:MODEL,story_count_mode:'auto',story_count:count,photo_count:4});
+    expect(data).toMatchObject({story_version:'v6',model:MODEL,story_count_mode:'auto',story_count:count,photo_count:4});
     expect(data.stories).toHaveLength(count);expect(ai).toHaveBeenCalledOnce();
   });
   it('Gemma选择独立锁定版本，不传Qwen专用参数，也不回退到Qwen', async () => {
@@ -357,7 +362,7 @@ describe('自动故事数与模型选择', () => {
       return completion(providerStory(data.photos,1));
     });
     const response=await invoke(autoRequest({date:DAY,model:ANALYSIS_MODEL}));expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({story_version:'v5-gemma',model:ANALYSIS_MODEL,story_count:1,story_count_mode:'auto'});
+    expect(await response.json()).toMatchObject({story_version:'v6-gemma',model:ANALYSIS_MODEL,story_count:1,story_count_mode:'auto'});
     expect(ai).toHaveBeenCalledOnce();
   });
   it.each([
