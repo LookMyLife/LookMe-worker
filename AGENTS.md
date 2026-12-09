@@ -19,6 +19,16 @@
 - 每日回顾（Daily Review，已实现并本地测试；远端迁移与部署待授权）：新增 `0011_daily_reviews.sql`（`daily_reviews` 表，按 `(owner_id, review_date)` 唯一支持覆盖重生成）与 `worker-cloudflare/worker-story/src/daily-review.ts`（按北京时间 `YYYY-MM-DD` 聚合当日 `photo_analyses` + `stories` + `chat_messages`，通过现有 `env.AI.run` / `RemoteAiAdapter` 调用 Cloudflare Workers AI 默认 `@cf/qwen/qwen3.8-27b` 严格 JSON Schema 输出小票结构；同时兼容 `@cf/google/gemma-4-26b-a4b-it`）。`GET /daily`（`worker-comic/src/daily.ts`）向后兼容返回可选 `reviews` 数组（无当日记录时为空，App 端严格按库展示）。`server-aliyun` 在每日北京时间 `23:55`（可通过 `DAILY_REVIEW_ENABLED` / `DAILY_REVIEW_MODEL` / `DAILY_REVIEW_HOUR_BJ` / `DAILY_REVIEW_MINUTE_BJ` 配置）自动巡检生成，并提供手动补跑脚本 `node scripts/daily-review.mjs --owner <user> --date YYYY-MM-DD [--force] [--confirm-model-calls]`（默认只读预览）。回归见 `server-aliyun/test/daily-review.test.ts`。
 - 文档更新不授权部署、远端迁移、真实用户操作、模型调用、提交或推送；这些操作仍需用户明确授权。
 
+## Pull request review gate / PR 合并前审查门槛
+
+- Before merging a PR into `master`, check the latest head commit and wait for configured automated reviews (including Codex) and required CI checks to finish. Read the review summary, submitted reviews, and every inline comment/thread. “Completed” means the review ran; it does not mean there are no findings. A manually tested feature still goes through this check.
+- Treat every finding as a hypothesis to verify against the current code. For each one, record the outcome in the PR: fix it with relevant verification, or explain with concrete evidence why it does not apply. If a valid finding must be deferred, document the follow-up and obtain explicit user approval for merging with it outstanding. Do not merge with an untriaged or actionable unresolved finding, especially a high-priority one; resolve threads only after the outcome is recorded.
+- After pushing a fix or changing the PR head, check whether the prior review covers the new head. Request or wait for review again if needed, recheck all comments and checks, and merge only after the latest head meets this gate. If automated review is unavailable, perform and document an equivalent manual review before merging. For changes spanning repositories, check the affected PRs and their integration together.
+
+- 合并 PR 到 `master` 前，核对最新 head 提交，等待已配置的自动审查（包括 Codex）和必需的 CI 检查结束。阅读审查摘要、正式评审以及每条行内评论和讨论串。“Completed”仅表示审查已运行，不代表没有发现问题；手动测试通过也不能跳过此检查。
+- 将每条意见视为需要结合当前代码核实的线索，并在 PR 中逐条记录处理结果：修复并完成相关验证，或用具体证据说明不适用。若有效问题必须延期，记录后续事项，并在带问题合并前取得用户明确同意。存在尚未核实或仍可执行的未解决问题时不得合并，尤其是高优先级问题；只有记录处理结论后才将讨论串标记为已解决。
+- 推送修复或更改 PR head 后，核对旧审查是否覆盖新提交；需要时重新请求或等待审查，再核查所有评论与检查，只在最新提交满足上述条件后合并。自动审查不可用时，先完成并记录等效的人工审查。跨仓库改动还须一起核对相关 PR 及其集成关系。
+
 ## 分支清理与 Mac 断连 / Branch cleanup and Mac disconnects
 
 - PR 确认合并至 `master` 后自动删除远程源分支。具备仓库管理权限时开启 GitHub 的自动删除已合并分支。删除前核实无开放 PR 或未合并提交。
